@@ -28,11 +28,19 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 
 ### Optional Environment Variables
 
-Create a `.env.local` file if you want to use the official Spotify Web API Client Credentials flow instead of public embed/anonymous fallback:
+Copy `.env.example` to `.env.local` (or set in your hosting provider like Vercel):
 
 ```env
+# Public URL for canonical, Open Graph, robots.txt, and sitemap.xml
+NEXT_PUBLIC_SITE_URL=https://your-domain.example.com
+
+# Official Spotify Web API Client Credentials (recommended for >100-track public playlists)
 SPOTIFY_CLIENT_ID=your_client_id
 SPOTIFY_CLIENT_SECRET=your_client_secret
+
+# Upstash Redis REST API (optional distributed rate limiting for serverless/multi-instance deploys)
+UPSTASH_REDIS_REST_URL=https://your-instance.upstash.io
+UPSTASH_REDIS_REST_TOKEN=your_upstash_token
 ```
 
 ## Scripts

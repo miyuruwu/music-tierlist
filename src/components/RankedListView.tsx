@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   fetchTrackMetaCached,
   getCachedTrackMeta,
   getSpotifyLookupTarget,
+  type SpotifyLookupTarget,
   type TrackMetaPatch,
 } from '@/lib/client/trackMetaClient';
 import {
@@ -41,7 +42,11 @@ export interface RankedListViewProps {
   onTrackEnriched?: (trackId: string, patch: TrackMetaPatch) => void;
 }
 
-const MAX_EAGER_ARTWORK_FETCHES = 30;
+const VIRTUALIZATION_THRESHOLD = 100;
+const VIRTUAL_ROW_HEIGHT = 68;
+const VIRTUAL_OVERSCAN = 8;
+const FALLBACK_EAGER_LIMIT = 30;
+const MAX_CONCURRENT_META_FETCHES = 4;
 
 function RankedArtwork({
   artworkUrl,
@@ -116,6 +121,11 @@ function formatRankNumber(rank: number): string {
   return String(rank).padStart(2, '0');
 }
 
+interface PendingEnrichmentItem {
+  trackId: string;
+  target: SpotifyLookupTarget;
+}
+
 export function RankedListView({
   playlist,
   rankedTracks,
@@ -135,26 +145,83 @@ export function RankedListView({
     type: 'success' | 'warning';
     message: string;
   } | null>(null);
+  const [confirmingRankAnother, setConfirmingRankAnother] = useState(false);
   const [enrichedArtworkById, setEnrichedArtworkById] = useState<
     Record<string, string>
   >({});
 
-  // Key strictly on track IDs (NOT artworkUrl) so enriching one track never
-  // cancels & restarts in-flight requests for other tracks.
+  // Virtualization scroll state (active when rankedTracks.length > 100)
+  const isVirtualized = rankedTracks.length > VIRTUALIZATION_THRESHOLD;
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(600);
+
+  // Concurrency-bounded queue for on-demand IntersectionObserver artwork loading
+  const mountedRef = useRef(true);
+  const queuedIdsRef = useRef<Set<string>>(new Set());
+  const queueRef = useRef<PendingEnrichmentItem[]>([]);
+  const activeWorkersRef = useRef(0);
+  const observerRef = useRef<IntersectionObserver | null>(null);
+  const observedElsRef = useRef<Map<string, HTMLElement>>(new Map());
+  const tracksByIdRef = useRef<Map<string, Track>>(new Map());
+
+  const onTrackEnrichedRef = useRef(onTrackEnriched);
   const trackIdsKey = rankedTracks.map((t) => t.id).join('|');
   const tracksRef = useRef(rankedTracks);
-  tracksRef.current = rankedTracks;
 
   useEffect(() => {
-    const currentTracks = tracksRef.current;
-    const pending: Array<{
-      trackId: string;
-      target: NonNullable<ReturnType<typeof getSpotifyLookupTarget>>;
-    }> = [];
+    onTrackEnrichedRef.current = onTrackEnriched;
+    tracksRef.current = rankedTracks;
+    const trackMap = new Map<string, Track>();
+    for (const t of rankedTracks) {
+      trackMap.set(t.id, t);
+    }
+    tracksByIdRef.current = trackMap;
+  }, [onTrackEnriched, rankedTracks]);
 
-    for (const track of currentTracks) {
+  const pumpQueue = useCallback(() => {
+    function drain() {
+      while (
+        mountedRef.current &&
+        activeWorkersRef.current < MAX_CONCURRENT_META_FETCHES &&
+        queueRef.current.length > 0
+      ) {
+        const next = queueRef.current.shift();
+        if (!next) break;
+        activeWorkersRef.current += 1;
+
+        void fetchTrackMetaCached(next.target).then((meta) => {
+          activeWorkersRef.current = Math.max(0, activeWorkersRef.current - 1);
+          if (meta && mountedRef.current) {
+            if (meta.artworkUrl) {
+              setEnrichedArtworkById((prev) =>
+                Object.hasOwn(prev, next.trackId)
+                  ? prev
+                  : { ...prev, [next.trackId]: meta.artworkUrl! },
+              );
+            }
+            if (
+              meta.artworkUrl ||
+              meta.previewUrl ||
+              meta.durationMs !== null
+            ) {
+              onTrackEnrichedRef.current?.(next.trackId, meta);
+            }
+          }
+          drain();
+        });
+      }
+    }
+    drain();
+  }, []);
+
+  const enqueueTrack = useCallback(
+    (track: Track | undefined) => {
+      if (!track || queuedIdsRef.current.has(track.id)) return;
       const target = getSpotifyLookupTarget(track, false);
-      if (!target) continue;
+      if (!target) return;
+
+      queuedIdsRef.current.add(track.id);
 
       const cached = getCachedTrackMeta(target.cacheKey);
       if (cached) {
@@ -164,50 +231,131 @@ export function RankedListView({
               ? prev
               : { ...prev, [track.id]: cached.artworkUrl! },
           );
-          onTrackEnriched?.(track.id, cached);
         }
-        continue;
+        if (cached.artworkUrl || cached.previewUrl || cached.durationMs !== null) {
+          onTrackEnrichedRef.current?.(track.id, cached);
+        }
+        return;
       }
 
-      if (pending.length < MAX_EAGER_ARTWORK_FETCHES) {
-        pending.push({ trackId: track.id, target });
-      }
+      queueRef.current.push({ trackId: track.id, target });
+      pumpQueue();
+    },
+    [pumpQueue],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      queueRef.current = [];
+    };
+  }, []);
+
+  // Reset queue & setup IntersectionObserver whenever the ranked track IDs change
+  useEffect(() => {
+    queuedIdsRef.current.clear();
+    queueRef.current = [];
+
+    const currentTracks = tracksRef.current;
+
+    // Always eagerly load top 3 podium covers right away
+    for (let i = 0; i < Math.min(3, currentTracks.length); i++) {
+      enqueueTrack(currentTracks[i]);
     }
 
-    if (pending.length === 0) return;
-
-    let cancelled = false;
-    let cursor = 0;
-    const concurrency = Math.min(4, pending.length);
-
-    const runWorker = async () => {
-      while (!cancelled) {
-        const idx = cursor++;
-        if (idx >= pending.length) return;
-        const item = pending[idx];
-        const meta = await fetchTrackMetaCached(item.target);
-        if (!meta || cancelled) continue;
-        if (meta.artworkUrl) {
-          setEnrichedArtworkById((prev) =>
-            Object.hasOwn(prev, item.trackId)
-              ? prev
-              : { ...prev, [item.trackId]: meta.artworkUrl! },
-          );
-        }
-        if (meta.artworkUrl || meta.previewUrl || meta.durationMs !== null) {
-          onTrackEnriched?.(item.trackId, meta);
-        }
+    if (typeof IntersectionObserver === 'undefined') {
+      // Fallback for environments without IntersectionObserver (e.g. jsdom)
+      for (
+        let i = 3;
+        i < Math.min(FALLBACK_EAGER_LIMIT, currentTracks.length);
+        i++
+      ) {
+        enqueueTrack(currentTracks[i]);
       }
-    };
+      return;
+    }
 
-    for (let i = 0; i < concurrency; i++) {
-      void runWorker();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const trackId = (entry.target as HTMLElement).dataset.trackId;
+          if (trackId) {
+            enqueueTrack(tracksByIdRef.current.get(trackId));
+          }
+          observer.unobserve(entry.target);
+        }
+      },
+      {
+        root: isVirtualized ? scrollContainerRef.current : null,
+        rootMargin: '200px 0px',
+      },
+    );
+
+    observerRef.current = observer;
+    for (const el of observedElsRef.current.values()) {
+      observer.observe(el);
     }
 
     return () => {
-      cancelled = true;
+      observer.disconnect();
+      if (observerRef.current === observer) {
+        observerRef.current = null;
+      }
     };
-  }, [trackIdsKey, onTrackEnriched]);
+  }, [trackIdsKey, isVirtualized, enqueueTrack]);
+
+  // Keep virtualized viewport height synced on resize
+  useEffect(() => {
+    if (!isVirtualized) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    const updateHeight = () => {
+      if (container.clientHeight > 0) {
+        setViewportHeight(container.clientHeight);
+      }
+    };
+    updateHeight();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateHeight);
+      ro.observe(container);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateHeight);
+    return () => window.removeEventListener('resize', updateHeight);
+  }, [isVirtualized]);
+
+  // Escape key closes inline Rank Another confirmation
+  useEffect(() => {
+    if (!confirmingRankAnother) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setConfirmingRankAnother(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmingRankAnother]);
+
+  const registerRowRef = useCallback(
+    (trackId: string, node: HTMLLIElement | null) => {
+      const prev = observedElsRef.current.get(trackId);
+      if (prev && prev !== node) {
+        observerRef.current?.unobserve(prev);
+        observedElsRef.current.delete(trackId);
+      }
+      if (node) {
+        observedElsRef.current.set(trackId, node);
+        if (!queuedIdsRef.current.has(trackId)) {
+          observerRef.current?.observe(node);
+        }
+      }
+    },
+    [],
+  );
 
   const resolvedTracks = rankedTracks.map((track) => {
     const artworkUrl =
@@ -303,8 +451,28 @@ export function RankedListView({
   const firstTrack = resolvedTracks[0] ?? null;
   const runnerUps = resolvedTracks.slice(1, 3);
 
+  // Virtual window bounds
+  const startIndex = isVirtualized
+    ? Math.max(
+        0,
+        Math.floor(scrollTop / VIRTUAL_ROW_HEIGHT) - VIRTUAL_OVERSCAN,
+      )
+    : 0;
+  const visibleCount = isVirtualized
+    ? Math.ceil(viewportHeight / VIRTUAL_ROW_HEIGHT) + VIRTUAL_OVERSCAN * 2
+    : resolvedTracks.length;
+  const endIndex = isVirtualized
+    ? Math.min(resolvedTracks.length, startIndex + visibleCount)
+    : resolvedTracks.length;
+  const visibleSlice = resolvedTracks.slice(startIndex, endIndex);
+  const paddingTop = isVirtualized ? startIndex * VIRTUAL_ROW_HEIGHT : 0;
+  const paddingBottom = isVirtualized
+    ? Math.max(0, (resolvedTracks.length - endIndex) * VIRTUAL_ROW_HEIGHT)
+    : 0;
+
+  // 44px touch targets on mobile (min-h-11), compact 36px on desktop (sm:min-h-9)
   const subtleBtn =
-    'inline-flex min-h-8 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]';
+    'inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3.5 sm:px-3 py-2 sm:py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]';
 
   return (
     <section
@@ -351,7 +519,7 @@ export function RankedListView({
               <button
                 type="button"
                 onClick={onResumeRanking}
-                className="inline-flex h-9 items-center rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 text-xs font-medium text-[var(--text-primary)] transition-[background-color] duration-150 hover:bg-[rgba(217,138,60,0.2)]"
+                className="inline-flex min-h-11 sm:min-h-9 items-center rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 text-xs font-medium text-[var(--text-primary)] transition-[background-color] duration-150 hover:bg-[rgba(217,138,60,0.2)]"
               >
                 Resume Ranking
               </button>
@@ -361,7 +529,7 @@ export function RankedListView({
               <button
                 type="button"
                 onClick={onUndo}
-                className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 text-xs font-medium text-[var(--text-primary)] transition-[background-color] duration-150 hover:bg-[var(--bg-raised-hover)]"
+                className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 text-xs font-medium text-[var(--text-primary)] transition-[background-color] duration-150 hover:bg-[var(--bg-raised-hover)]"
               >
                 <IconUndo />
                 <span>Undo Last Choice</span>
@@ -372,21 +540,64 @@ export function RankedListView({
               <button
                 type="button"
                 onClick={onBackToSession}
-                className="inline-flex h-9 items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-raised)] px-3 text-xs font-medium text-[var(--text-primary)] transition-[background-color] duration-150 hover:bg-[var(--bg-raised-hover)]"
+                className="inline-flex min-h-11 sm:min-h-9 items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-raised)] px-3 text-xs font-medium text-[var(--text-primary)] transition-[background-color] duration-150 hover:bg-[var(--bg-raised-hover)]"
               >
                 Back to My Session
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={onRankAnother}
-              className="inline-flex h-9 items-center rounded-lg bg-[var(--text-primary)] px-4 text-xs font-medium text-[var(--bg-recessed)] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-[background-color,transform] duration-150 hover:bg-[#e4ddd0] active:scale-[0.98]"
-            >
-              {isReadOnly ? 'Start New Ranking' : 'Rank Another Playlist'}
-            </button>
+            {isReadOnly ? (
+              <button
+                type="button"
+                onClick={onRankAnother}
+                className="inline-flex min-h-11 sm:min-h-9 items-center rounded-lg bg-[var(--text-primary)] px-4 text-xs font-medium text-[var(--bg-recessed)] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-[background-color,transform] duration-150 hover:bg-[#e4ddd0] active:scale-[0.98]"
+              >
+                Start New Ranking
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-expanded={confirmingRankAnother}
+                onClick={() => setConfirmingRankAnother((prev) => !prev)}
+                className="inline-flex min-h-11 sm:min-h-9 items-center rounded-lg bg-[var(--text-primary)] px-4 text-xs font-medium text-[var(--bg-recessed)] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-[background-color,transform] duration-150 hover:bg-[#e4ddd0] active:scale-[0.98]"
+              >
+                Rank Another Playlist
+              </button>
+            )}
           </div>
         </div>
+
+        {confirmingRankAnother && !isReadOnly && (
+          <div
+            role="region"
+            aria-label="Confirm rank another playlist"
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-3 text-xs text-[var(--text-primary)]"
+          >
+            <p>
+              Start a new playlist? Your saved ranking will be cleared unless
+              you exported or copied a share link.
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmingRankAnother(false)}
+                className="min-h-10 sm:min-h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmingRankAnother(false);
+                  onRankAnother();
+                }}
+                className="min-h-10 sm:min-h-8 rounded-lg bg-[var(--text-primary)] px-3 py-1.5 text-xs font-medium text-[var(--bg-recessed)] transition-[background-color,transform] duration-150 hover:bg-[#e4ddd0] active:scale-[0.98]"
+              >
+                Start New
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Share & Export Controls (Grouped) */}
         <div className="mt-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-recessed)] p-4">
@@ -398,7 +609,7 @@ export function RankedListView({
               <button
                 type="button"
                 onClick={() => void handleCopyShareLink()}
-                className="inline-flex min-h-8 items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-raised)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-[background-color] duration-150 hover:bg-[var(--bg-raised-hover)]"
+                className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-raised)] px-3.5 sm:px-3 py-2 sm:py-1.5 text-xs font-medium text-[var(--text-primary)] transition-[background-color] duration-150 hover:bg-[var(--bg-raised-hover)]"
               >
                 <IconLink />
                 <span>Copy Shareable Link</span>
@@ -536,7 +747,7 @@ export function RankedListView({
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label={`Open ${firstTrack.title}`}
-                  className="inline-flex min-h-8 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
+                  className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
                 >
                   <span>Open</span>
                   <IconExternalLink />
@@ -613,7 +824,7 @@ export function RankedListView({
                           target="_blank"
                           rel="noopener noreferrer"
                           aria-label={`Open ${track.title}`}
-                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
+                          className="inline-flex h-11 w-11 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
                         >
                           <IconExternalLink />
                         </a>
@@ -627,7 +838,7 @@ export function RankedListView({
         </div>
       )}
 
-      {/* Complete Catalog Ranking (1..N) */}
+      {/* Complete Catalog Ranking (1..N; virtualized when > 100 tracks) */}
       <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-6">
         <div className="mb-4 flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
           <h2 className="text-sm font-medium text-[var(--text-primary)]">
@@ -638,67 +849,92 @@ export function RankedListView({
           </span>
         </div>
 
-        <ol
-          className="divide-y divide-[var(--border-hairline)]"
-          aria-label="Ranked tracks"
+        <div
+          ref={scrollContainerRef}
+          data-testid={isVirtualized ? 'virtualized-ranked-list' : undefined}
+          onScroll={
+            isVirtualized
+              ? (e) => setScrollTop(e.currentTarget.scrollTop)
+              : undefined
+          }
+          className={
+            isVirtualized ? 'max-h-[70vh] overflow-y-auto pr-1' : undefined
+          }
         >
-          {resolvedTracks.map((track, index) => {
-            const rank = index + 1;
-            const safeExternal = sanitizeHttpUrl(track.externalUrl);
-            return (
-              <li
-                key={track.id}
-                data-testid={`ranked-item-${rank}`}
-                className="flex items-center gap-4 py-3 first:pt-1 last:pb-1"
-              >
-                <span
-                  className={`w-8 shrink-0 text-right font-mono text-xs tabular-nums ${
-                    rank === 1
-                      ? 'font-medium text-[var(--accent)]'
-                      : rank <= 3
-                        ? 'font-medium text-[var(--text-primary)]'
-                        : 'text-[var(--text-muted)]'
-                  }`}
+          <ol
+            className="divide-y divide-[var(--border-hairline)]"
+            aria-label="Ranked tracks"
+            style={
+              isVirtualized
+                ? { paddingTop: `${paddingTop}px`, paddingBottom: `${paddingBottom}px` }
+                : undefined
+            }
+          >
+            {visibleSlice.map((track, sliceIndex) => {
+              const rank = startIndex + sliceIndex + 1;
+              const safeExternal = sanitizeHttpUrl(track.externalUrl);
+              return (
+                <li
+                  key={track.id}
+                  ref={(node) => registerRowRef(track.id, node)}
+                  data-track-id={track.id}
+                  data-testid={`ranked-item-${rank}`}
+                  style={
+                    isVirtualized
+                      ? { height: `${VIRTUAL_ROW_HEIGHT}px` }
+                      : undefined
+                  }
+                  className="flex items-center gap-4 py-3 first:pt-1 last:pb-1"
                 >
-                  {formatRankNumber(rank)}
-                </span>
-
-                <RankedArtwork
-                  artworkUrl={track.artworkUrl}
-                  title={track.title}
-                  sizeClass="h-10 w-10"
-                  sizePx={40}
-                />
-
-                <div className="min-w-0 flex-1">
-                  <TruncatedHover
-                    as="p"
-                    text={track.title}
-                    className="text-sm font-medium text-[var(--text-primary)]"
-                  />
-                  <TruncatedHover
-                    as="p"
-                    text={track.artist}
-                    className="text-xs text-[var(--text-secondary)]"
-                  />
-                </div>
-
-                {safeExternal && (
-                  <a
-                    href={safeExternal}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label={`Open ${track.title}`}
-                    className="inline-flex min-h-8 shrink-0 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
+                  <span
+                    className={`w-8 shrink-0 text-right font-mono text-xs tabular-nums ${
+                      rank === 1
+                        ? 'font-medium text-[var(--accent)]'
+                        : rank <= 3
+                          ? 'font-medium text-[var(--text-primary)]'
+                          : 'text-[var(--text-muted)]'
+                    }`}
                   >
-                    <span>Open</span>
-                    <IconExternalLink />
-                  </a>
-                )}
-              </li>
-            );
-          })}
-        </ol>
+                    {formatRankNumber(rank)}
+                  </span>
+
+                  <RankedArtwork
+                    artworkUrl={track.artworkUrl}
+                    title={track.title}
+                    sizeClass="h-10 w-10"
+                    sizePx={40}
+                  />
+
+                  <div className="min-w-0 flex-1">
+                    <TruncatedHover
+                      as="p"
+                      text={track.title}
+                      className="text-sm font-medium text-[var(--text-primary)]"
+                    />
+                    <TruncatedHover
+                      as="p"
+                      text={track.artist}
+                      className="text-xs text-[var(--text-secondary)]"
+                    />
+                  </div>
+
+                  {safeExternal && (
+                    <a
+                      href={safeExternal}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`Open ${track.title}`}
+                      className="inline-flex min-h-11 sm:min-h-8 shrink-0 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <span>Open</span>
+                      <IconExternalLink />
+                    </a>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        </div>
       </div>
     </section>
   );

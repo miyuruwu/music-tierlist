@@ -69,12 +69,10 @@ export function HigherLowerArena({
     Record<string, boolean>
   >({});
   const reportedTrackIdsRef = useRef<Set<string>>(new Set());
-  const lastPlaylistIdRef = useRef(session.playlist.id);
 
-  if (lastPlaylistIdRef.current !== session.playlist.id) {
-    lastPlaylistIdRef.current = session.playlist.id;
+  useEffect(() => {
     reportedTrackIdsRef.current.clear();
-  }
+  }, [session.playlist.id]);
 
   const challengerRaw = matchup?.challenger;
   const incumbentRaw = matchup?.incumbent;
@@ -89,11 +87,14 @@ export function HigherLowerArena({
     incumbent?: Track;
     upcoming?: Track;
   }>({});
-  activeTracksRef.current = {
-    challenger: challengerRaw,
-    incumbent: incumbentRaw,
-    upcoming: upcomingTrack,
-  };
+
+  useEffect(() => {
+    activeTracksRef.current = {
+      challenger: challengerRaw,
+      incumbent: incumbentRaw,
+      upcoming: upcomingTrack,
+    };
+  }, [challengerRaw, incumbentRaw, upcomingTrack]);
 
   useEffect(() => {
     const { challenger, incumbent, upcoming } = activeTracksRef.current;

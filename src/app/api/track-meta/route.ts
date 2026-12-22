@@ -20,7 +20,7 @@ interface CacheEntry {
 
 const metaCache = new Map<string, CacheEntry>();
 const inFlightRequests = new Map<string, Promise<SpotifyTrackMeta>>();
-const trackMetaRateLimiter = new SlidingWindowRateLimiter(180, 60_000);
+const trackMetaRateLimiter = new SlidingWindowRateLimiter('track-meta', 180, 60_000);
 
 function getCachedMeta(key: string): SpotifyTrackMeta | null {
   const entry = metaCache.get(key);
@@ -46,7 +46,7 @@ function setCachedMeta(key: string, meta: SpotifyTrackMeta) {
 }
 
 export async function GET(request: Request) {
-  const rate = trackMetaRateLimiter.check(getClientIp(request));
+  const rate = await trackMetaRateLimiter.check(getClientIp(request));
   if (!rate.allowed) {
     return NextResponse.json(
       {

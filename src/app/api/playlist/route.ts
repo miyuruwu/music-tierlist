@@ -8,7 +8,7 @@ import {
 import type { PlaylistApiResponse, PlaylistErrorCode } from '@/lib/types';
 
 const MAX_PLAYLIST_BODY_BYTES = 4_096;
-const playlistRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
+const playlistRateLimiter = new SlidingWindowRateLimiter('playlist', 30, 60_000);
 
 function errorCodeToHttpStatus(code: PlaylistErrorCode): number {
   switch (code) {
@@ -47,7 +47,7 @@ export async function POST(
     );
   }
 
-  const rate = playlistRateLimiter.check(getClientIp(request));
+  const rate = await playlistRateLimiter.check(getClientIp(request));
   if (!rate.allowed) {
     return NextResponse.json(
       {

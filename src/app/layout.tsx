@@ -21,7 +21,7 @@ export const metadata: Metadata = {
     siteName: 'Playlist Tierlist',
   },
   twitter: {
-    card: 'summary',
+    card: 'summary_large_image',
     title: 'Playlist Tierlist — Higher-Lower Music Ranker',
     description:
       'Turn any Spotify or YouTube Music playlist into one definitive ordered list via head-to-head comparisons.',

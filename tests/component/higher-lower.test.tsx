@@ -638,6 +638,40 @@ describe('HigherLowerArena, Undo, and RankedListView flow', () => {
     });
     expect(loadRankingSession()).toBeNull();
   });
+
+  it('virtualizes ranked lists with >100 tracks and requires confirmation on Rank Another Playlist', () => {
+    const onRankAnother = vi.fn();
+    const bigPlaylist = makePlaylist(250, { title: 'Mega Mix 250' });
+
+    render(
+      <RankedListView
+        playlist={bigPlaylist}
+        rankedTracks={bigPlaylist.tracks}
+        onRankAnother={onRankAnother}
+      />,
+    );
+
+    // Virtualized scroll container mounts only a small window of rows, not all 250
+    expect(screen.getByTestId('virtualized-ranked-list')).toBeInTheDocument();
+    const renderedRows = within(
+      screen.getByRole('list', { name: 'Ranked tracks' }),
+    ).getAllByRole('listitem');
+    expect(renderedRows.length).toBeLessThan(60);
+    expect(renderedRows.length).toBeGreaterThan(5);
+
+    // Clicking Rank Another Playlist opens inline confirmation instead of clearing immediately
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Rank Another Playlist' }),
+    );
+    expect(onRankAnother).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole('region', { name: 'Confirm rank another playlist' }),
+    ).toBeInTheDocument();
+
+    // Confirming Start New invokes onRankAnother
+    fireEvent.click(screen.getByRole('button', { name: 'Start New' }));
+    expect(onRankAnother).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('PlaylistInput, Session Persistence, and URL Precedence', () => {

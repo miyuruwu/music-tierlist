@@ -199,7 +199,12 @@ export function MusicTierlistApp() {
   }, []);
 
   useEffect(() => {
-    setState(resolveInitialAppState());
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setState(resolveInitialAppState());
+      }
+    });
 
     const onHashChange = () => {
       setState(resolveInitialAppState());
@@ -207,6 +212,7 @@ export function MusicTierlistApp() {
 
     window.addEventListener('hashchange', onHashChange);
     return () => {
+      cancelled = true;
       window.removeEventListener('hashchange', onHashChange);
       flushDebouncedSave();
     };

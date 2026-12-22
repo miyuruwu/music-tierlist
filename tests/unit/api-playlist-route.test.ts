@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { POST } from '@/app/api/playlist/route';
 import { GET as GET_TRACK_META } from '@/app/api/track-meta/route';
 import { parseSpotifyTrackEmbedHtml } from '@/lib/ingestion/spotifyTrackMeta';
+import { SlidingWindowRateLimiter } from '@/lib/server/rateLimit';
 import type { PlaylistApiResponse } from '@/lib/types';
 
 const FIXTURES_DIR = path.resolve(process.cwd(), 'tests', 'fixtures');
@@ -336,5 +337,49 @@ describe('GET /api/track-meta and parseSpotifyTrackEmbedHtml', () => {
       previewUrl: 'https://p.scdn.co/mp3-preview/abc999',
       durationMs: 215000,
     });
+  });
+
+  it('uses Upstash Redis pipeline when configured and falls back cleanly on network errors', async () => {
+    const origUrl = process.env.UPSTASH_REDIS_REST_URL;
+    const origToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+    process.env.UPSTASH_REDIS_REST_URL = 'https://demo.upstash.io';
+    process.env.UPSTASH_REDIS_REST_TOKEN = 'secret-token';
+
+    try {
+      const limiter = new SlidingWindowRateLimiter('test', 2, 60_000);
+
+      // Upstash responds count=3 (> max 2) -> rate limited
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          new Response(
+            JSON.stringify([{ result: 3 }, { result: 1 }, { result: 45_000 }]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        ),
+      );
+      const blocked = await limiter.check('1.2.3.4');
+      expect(blocked).toEqual({
+        allowed: false,
+        retryAfterSec: 45,
+        backend: 'upstash',
+      });
+
+      // Upstash network failure -> gracefully falls back to memory limiter
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          throw new Error('redis unreachable');
+        }),
+      );
+      const fallback = await limiter.check('1.2.3.4');
+      expect(fallback.allowed).toBe(true);
+      expect(fallback.backend).toBe('memory');
+    } finally {
+      if (origUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+      else process.env.UPSTASH_REDIS_REST_URL = origUrl;
+      if (origToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+      else process.env.UPSTASH_REDIS_REST_TOKEN = origToken;
+    }
   });
 });
