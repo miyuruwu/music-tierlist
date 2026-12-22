@@ -1,5 +1,10 @@
+import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { parseManualPlaylist } from '@/lib/import/manual';
+import {
+  parseManualPlaylist,
+  parseManualPlaylists,
+} from '@/lib/import/manual';
+import { parseSpotifyAccountZip } from '@/lib/import/spotifyZip';
 import {
   buildChallengeUrl,
   decodeSharePayload,
@@ -62,13 +67,19 @@ describe('exports (Markdown, RFC-4180 CSV, JSON) and challenge URL', () => {
     expect(md).not.toContain('javascript:');
   });
 
-  it('exports RFC-4180 CSV properly escaping commas, quotes, and newlines', () => {
+  it('exports RFC-4180 CSV properly escaping commas, quotes, newlines, and formula triggers', () => {
     const tracks = [
       makeTrack(0, {
         title: 'Hello, "World"',
         artist: 'Line1\nLine2',
         originalIndex: 3,
         externalUrl: 'https://open.spotify.com/track/abc',
+      }),
+      makeTrack(1, {
+        title: '=HYPERLINK("https://evil.example","Click")',
+        artist: '+cmd|calc',
+        originalIndex: 4,
+        externalUrl: null,
       }),
     ];
     const csv = exportAsCsv(tracks);
@@ -80,6 +91,22 @@ describe('exports (Markdown, RFC-4180 CSV, JSON) and challenge URL', () => {
     expect(csv).toContain('"Hello, ""World"""');
     expect(csv).toContain('"Line1\nLine2"');
     expect(csv).toContain(',spotify,4,https://open.spotify.com/track/abc');
+    expect(csv).toContain('"\'=HYPERLINK(""https://evil.example"",""Click"")"');
+    expect(csv).toContain(",'+cmd|calc,");
+  });
+
+  it('escapes Markdown metacharacters in titles, artists, and URLs', () => {
+    const tracks = [
+      makeTrack(0, {
+        title: '[Phish](https://evil.example)',
+        artist: '*Bold* _Italic_',
+        externalUrl: 'https://example.com/a(b)',
+      }),
+    ];
+    const md = exportAsMarkdown(makeSamplePlaylist(tracks), tracks);
+    expect(md).toContain('\\[Phish\\]\\(https://evil.example\\)');
+    expect(md).toContain('\\*Bold\\* \\_Italic\\_');
+    expect(md).toContain('https://example.com/a%28b%29');
   });
 
   it('exports valid JSON containing playlist metadata and ranked tracks', () => {
@@ -180,6 +207,39 @@ describe('share payload encoding & decoding', () => {
     expect(decoded?.tracks).toHaveLength(45);
     expect(decoded?.tracks[0].u).toBeUndefined();
     expect(decoded?.tracks[0].img).toBeUndefined();
+  });
+
+  it('preserves compact Spotify track IDs for 70-track playlists within the 8,000-char limit', () => {
+    const tracks = Array.from({ length: 70 }, (_, i) => {
+      const id = `0w5CRIokPrQAAq7OdIKe${String(i).padStart(2, '0')}`;
+      return makeTrack(i, {
+        id: `spotify:${id}`,
+        externalId: id,
+        title: `Anime Opening Song ${i}`,
+        artist: `Artist ${i}`,
+        artworkUrl: `https://image-cdn-ak.spotifycdn.com/image/ab67616d0000b273${String(i).padStart(24, '0')}`,
+        externalUrl: `https://open.spotify.com/track/${id}`,
+      });
+    });
+    const playlist = makeSamplePlaylist(tracks, {
+      title: 'weeb',
+      source: 'manual',
+      sourceUrl: '',
+    });
+
+    const encoded = encodeSharePayload(playlist, tracks);
+    expect(encoded.urlTooLong).toBe(false);
+    expect(encoded.payload.length).toBeLessThanOrEqual(MAX_SHARE_PAYLOAD_LENGTH);
+
+    const decoded = decodeSharePayload(`#share=${encoded.payload}`);
+    expect(decoded).not.toBeNull();
+    expect(decoded?.tracks).toHaveLength(70);
+    expect(decoded?.tracks[0].u).toBe(
+      'https://open.spotify.com/track/0w5CRIokPrQAAq7OdIKe00',
+    );
+    expect(decoded?.tracks[69].u).toBe(
+      'https://open.spotify.com/track/0w5CRIokPrQAAq7OdIKe69',
+    );
   });
 
   it('sets urlTooLong: true when even stripped payload exceeds 8,000 chars', () => {
@@ -372,11 +432,267 @@ describe('manual import fallback (plain text, CSV, JSON)', () => {
     expect(res.playlist.tracks.map((t) => t.originalIndex)).toEqual([0, 1, 2]);
   });
 
-  it('returns PARSE_ERROR on malformed JSON', () => {
+  it('returns PARSE_ERROR on malformed JSON and falls back cleanly for plain-text lines starting with brackets', () => {
     const res = parseManualPlaylist('{ "tracks": [invalid json');
     expect(res.ok).toBe(false);
     if (!res.ok) {
       expect(res.error.code).toBe('PARSE_ERROR');
+    }
+
+    const bracketRes = parseManualPlaylist(
+      '[OP1] TK from Ling tosite sigure - Unravel\n[ED1] Aimer - Brave Shine',
+    );
+    expect(bracketRes.ok).toBe(true);
+    if (bracketRes.ok) {
+      expect(bracketRes.playlist.tracks).toHaveLength(2);
+      expect(bracketRes.playlist.tracks[0].title).toBe('Unravel');
+    }
+  });
+
+  it('parses Spotify Account Data Playlist1.json with multiple playlists and Spotify embeds', () => {
+    const spotifyPlaylistExport = JSON.stringify({
+      playlists: [
+        {
+          name: 'Empty One',
+          items: [],
+        },
+        {
+          name: 'Chill Mix',
+          description: 'Late night tracks',
+          items: [
+            {
+              track: {
+                trackName: 'SAVE The World',
+                artistName: 'Toby Fox',
+                albumName: 'UNDERTALE Soundtrack',
+                trackUri: 'spotify:track:0w5CRIokPrQAAq7OdIKesr',
+              },
+              addedDate: '2020-11-22',
+            },
+            {
+              track: null,
+              episode: null,
+              localTrack: null,
+              addedDate: '2021-01-01',
+            },
+            {
+              track: null,
+              localTrack: {
+                uri: 'spotify:local:Local+Artist:Demo+Album:My+Demo+Song:195',
+              },
+            },
+          ],
+        },
+        {
+          name: 'Workout Mix',
+          items: [
+            {
+              track: {
+                trackName: 'Harder, Better, Faster, Stronger',
+                artistName: 'Daft Punk',
+                trackUri: 'spotify:track:5W3cjX2J3tjhG8zb6u0qHn',
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const multi = parseManualPlaylists(spotifyPlaylistExport);
+    expect(multi.ok).toBe(true);
+    if (!multi.ok) return;
+
+    expect(multi.playlists).toHaveLength(2);
+    expect(multi.playlists[0].title).toBe('Chill Mix');
+    expect(multi.playlists[0].description).toBe('Late night tracks');
+    expect(multi.playlists[0].tracks).toHaveLength(2);
+    expect(multi.playlists[0].tracks[0]).toMatchObject({
+      id: 'spotify:0w5CRIokPrQAAq7OdIKesr',
+      externalId: '0w5CRIokPrQAAq7OdIKesr',
+      source: 'spotify',
+      title: 'SAVE The World',
+      artist: 'Toby Fox',
+      externalUrl: 'https://open.spotify.com/track/0w5CRIokPrQAAq7OdIKesr',
+      embedUrl: 'https://open.spotify.com/embed/track/0w5CRIokPrQAAq7OdIKesr',
+      originalIndex: 0,
+    });
+    expect(multi.playlists[0].tracks[1]).toMatchObject({
+      source: 'manual',
+      title: 'My Demo Song',
+      artist: 'Local Artist',
+      durationMs: 195_000,
+      originalIndex: 1,
+    });
+
+    expect(multi.playlists[1].title).toBe('Workout Mix');
+    expect(multi.playlists[1].tracks).toHaveLength(1);
+
+    // parseManualPlaylist remains backwards-compatible and can select by playlistIndex
+    const single = parseManualPlaylist(spotifyPlaylistExport, {
+      playlistIndex: 1,
+    });
+    expect(single.ok).toBe(true);
+    if (single.ok) {
+      expect(single.playlist.title).toBe('Workout Mix');
+    }
+  });
+
+  it('parses Spotify Account Data YourLibrary.json with Spotify URIs', () => {
+    const libraryJson = JSON.stringify({
+      tracks: [
+        {
+          artist: 'tnbee',
+          album: 'Kamisato Ayaka Mix Collection',
+          track: 'The Homeward Heron',
+          uri: 'spotify:track:21DN9F04vn9eCW5PA2AAVN',
+        },
+      ],
+      albums: [],
+      shows: [],
+    });
+
+    const res = parseManualPlaylist(libraryJson);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    expect(res.playlist.title).toBe('Spotify Liked Songs');
+    expect(res.playlist.tracks).toHaveLength(1);
+    expect(res.playlist.tracks[0]).toMatchObject({
+      id: 'spotify:21DN9F04vn9eCW5PA2AAVN',
+      externalId: '21DN9F04vn9eCW5PA2AAVN',
+      source: 'spotify',
+      title: 'The Homeward Heron',
+      artist: 'tnbee',
+      externalUrl: 'https://open.spotify.com/track/21DN9F04vn9eCW5PA2AAVN',
+      embedUrl: 'https://open.spotify.com/embed/track/21DN9F04vn9eCW5PA2AAVN',
+    });
+  });
+
+  it('extracts Playlist1.json and YourLibrary.json from a Spotify Account Data ZIP archive', async () => {
+    function buildZip(
+      files: Array<{ name: string; content: string; deflate?: boolean }>,
+    ): ArrayBuffer {
+      const encoder = new TextEncoder();
+      const localParts: Uint8Array[] = [];
+      const centralParts: Uint8Array[] = [];
+      let offset = 0;
+
+      for (const file of files) {
+        const nameBytes = encoder.encode(file.name);
+        const rawBytes = encoder.encode(file.content);
+        const method = file.deflate ? 8 : 0;
+        const dataBytes = file.deflate
+          ? new Uint8Array(deflateRawSync(rawBytes))
+          : rawBytes;
+
+        const local = new Uint8Array(30 + nameBytes.length + dataBytes.length);
+        const lv = new DataView(local.buffer);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(8, method, true);
+        lv.setUint32(18, dataBytes.length, true);
+        lv.setUint32(22, rawBytes.length, true);
+        lv.setUint16(26, nameBytes.length, true);
+        local.set(nameBytes, 30);
+        local.set(dataBytes, 30 + nameBytes.length);
+
+        const central = new Uint8Array(46 + nameBytes.length);
+        const cv = new DataView(central.buffer);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(10, method, true);
+        cv.setUint32(20, dataBytes.length, true);
+        cv.setUint32(24, rawBytes.length, true);
+        cv.setUint16(28, nameBytes.length, true);
+        cv.setUint32(42, offset, true);
+        central.set(nameBytes, 46);
+
+        localParts.push(local);
+        centralParts.push(central);
+        offset += local.length;
+      }
+
+      const centralSize = centralParts.reduce((s, p) => s + p.length, 0);
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(8, files.length, true);
+      ev.setUint16(10, files.length, true);
+      ev.setUint32(12, centralSize, true);
+      ev.setUint32(16, offset, true);
+
+      const total = offset + centralSize + eocd.length;
+      const out = new Uint8Array(total);
+      let pos = 0;
+      for (const p of localParts) {
+        out.set(p, pos);
+        pos += p.length;
+      }
+      for (const p of centralParts) {
+        out.set(p, pos);
+        pos += p.length;
+      }
+      out.set(eocd, pos);
+      return out.buffer;
+    }
+
+    const zipBuf = buildZip([
+      {
+        name: 'Spotify Account Data/Identity.json',
+        content: '{"displayName":"Test"}',
+        deflate: true,
+      },
+      {
+        name: 'Spotify Account Data/Playlist1.json',
+        content: JSON.stringify({
+          playlists: [
+            {
+              name: 'Favorites',
+              items: [
+                {
+                  track: {
+                    trackName: 'Song A',
+                    artistName: 'Artist A',
+                    trackUri: 'spotify:track:1111111111111111111111',
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+        deflate: true,
+      },
+      {
+        name: 'Spotify Account Data/YourLibrary.json',
+        content: JSON.stringify({
+          tracks: [
+            {
+              artist: 'Artist B',
+              track: 'Song B',
+              uri: 'spotify:track:2222222222222222222222',
+            },
+          ],
+        }),
+        deflate: false,
+      },
+    ]);
+
+    const res = await parseSpotifyAccountZip(zipBuf);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    expect(res.playlists).toHaveLength(2);
+    expect(res.playlists[0].title).toBe('Favorites');
+    expect(res.playlists[0].tracks[0].title).toBe('Song A');
+    expect(res.playlists[1].title).toBe('Spotify Liked Songs');
+    expect(res.playlists[1].tracks[0].title).toBe('Song B');
+
+    // Invalid ZIP returns PARSE_ERROR
+    const invalid = await parseSpotifyAccountZip(new Uint8Array([1, 2, 3, 4]).buffer);
+    expect(invalid.ok).toBe(false);
+    if (!invalid.ok) {
+      expect(invalid.error.code).toBe('PARSE_ERROR');
     }
   });
 });

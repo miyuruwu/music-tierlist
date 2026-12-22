@@ -81,6 +81,7 @@ interface EmbedTrackItem {
   audioPreview?: { url?: unknown } | null;
   previewUrl?: unknown;
   coverArt?: { sources?: EmbedCoverSource[] } | null;
+  visualIdentity?: { image?: EmbedCoverSource[] } | null;
   isPlayable?: unknown;
 }
 
@@ -663,7 +664,9 @@ function mapEmbedTracks(
         : null;
 
     const artworkUrl =
-      pickBestImageUrl(entry.coverArt?.sources) ?? playlistArtworkUrl;
+      pickBestImageUrl(entry.visualIdentity?.image) ??
+      pickBestImageUrl(entry.coverArt?.sources) ??
+      playlistArtworkUrl;
     const previewUrl = sanitizeHttpUrl(
       entry.audioPreview?.url ?? entry.previewUrl,
     );
@@ -743,7 +746,8 @@ async function fetchWithPublicEmbed(
   const { entity, rawTrackList, knownTotalTracks } = parseEmbedEntity(nextData);
 
   const playlistArtworkUrl = pickBestImageUrl(
-    (entity.coverArt as { sources?: unknown } | undefined)?.sources ??
+    (entity.visualIdentity as { image?: unknown } | undefined)?.image ??
+      (entity.coverArt as { sources?: unknown } | undefined)?.sources ??
       entity.images,
   );
 

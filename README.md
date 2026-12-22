@@ -8,7 +8,7 @@ Rank every song in your Spotify or YouTube Music playlist into an accurate full 
   - Paste a public Spotify (`open.spotify.com/playlist/...`) or YouTube / YouTube Music (`music.youtube.com/playlist?list=...`, `youtube.com/playlist?list=...`) playlist URL.
   - Supports playlists with 100+ tracks via paginated fetching.
   - Optional Spotify Client Credentials support (`SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`), plus zero-key public import.
-  - Manual / file tracklist fallback (plain text `Artist - Title` / `Title`, CSV, and JSON).
+  - Manual / file tracklist fallback (plain text `Artist - Title` / `Title`, CSV, JSON, and **Spotify Account Data** exports: `Spotify_Account_Data.zip`, `Playlist1.json`, `YourLibrary.json`, or the unzipped data folder).
 - **Higher-Lower Comparison Engine**
   - Steps through your playlist in order using an exact Binary Insertion Sort ranking engine so every track is placed accurately with minimal comparisons.
   - Displays track title, artist, duration, artwork, `<audio>` previews, and optional Spotify/YouTube embedded players.

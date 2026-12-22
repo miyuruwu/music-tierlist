@@ -17,7 +17,10 @@ import {
   SESSION_STORAGE_KEY,
 } from '@/lib/storage/session';
 import type { Playlist, Track } from '@/lib/types';
-import { HigherLowerArena } from '@/components/HigherLowerArena';
+import {
+  clearClientTrackMetaCache,
+  HigherLowerArena,
+} from '@/components/HigherLowerArena';
 import { MusicTierlistApp } from '@/components/MusicTierlistApp';
 import { PlaylistInput } from '@/components/PlaylistInput';
 import { RankedListView } from '@/components/RankedListView';
@@ -83,6 +86,7 @@ function ArenaHarness({ playlist }: { playlist: Playlist }) {
 
 beforeEach(() => {
   localStorage.clear();
+  clearClientTrackMetaCache();
   window.history.replaceState(null, '', '/');
   vi.restoreAllMocks();
 });
@@ -380,6 +384,260 @@ describe('HigherLowerArena, Undo, and RankedListView flow', () => {
     expect(screen.queryByRole('button', { name: /^Pause / })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Play Track 2' })).toBeInTheDocument();
   });
+
+  it('lazily fetches missing artwork and audio preview for imported Spotify tracks', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('0w5CRIokPrQAAq7OdIKesr')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              meta: {
+                artworkUrl: 'https://image-cdn-ak.spotifycdn.com/image/save-world',
+                previewUrl: 'https://p.scdn.co/mp3-preview/save-world',
+                durationMs: 113333,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            meta: {
+              artworkUrl: 'https://image-cdn-ak.spotifycdn.com/image/reality',
+              previewUrl: 'https://p.scdn.co/mp3-preview/reality',
+              durationMs: 181000,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    );
+
+    const onTrackEnriched = vi.fn();
+    const playlist: Playlist = {
+      id: 'manual:spotify-export:0',
+      source: 'manual',
+      title: 'Exported Spotify Mix',
+      artworkUrl: null,
+      sourceUrl: '',
+      tracks: [
+        makeTrack(0, {
+          id: 'spotify:0w5CRIokPrQAAq7OdIKesr',
+          externalId: '0w5CRIokPrQAAq7OdIKesr',
+          title: 'SAVE The World',
+          artist: 'Toby Fox',
+          artworkUrl: null,
+          previewUrl: null,
+          durationMs: null,
+        }),
+        makeTrack(1, {
+          id: 'spotify:65X2rKeXgVceqex382wfuL',
+          externalId: '65X2rKeXgVceqex382wfuL',
+          title: 'Your Reality',
+          artist: 'Dan Salvato',
+          artworkUrl: null,
+          previewUrl: null,
+          durationMs: null,
+        }),
+      ],
+    };
+
+    render(
+      <HigherLowerArena
+        session={createRankingSession(playlist)}
+        onCompare={vi.fn()}
+        onUndo={vi.fn()}
+        onReset={vi.fn()}
+        onTrackEnriched={onTrackEnriched}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByAltText('SAVE The World artwork')).toHaveAttribute(
+        'src',
+        'https://image-cdn-ak.spotifycdn.com/image/save-world',
+      );
+      expect(
+        screen.getByRole('button', { name: 'Play SAVE The World' }),
+      ).toBeInTheDocument();
+      expect(screen.getByAltText('Your Reality artwork')).toHaveAttribute(
+        'src',
+        'https://image-cdn-ak.spotifycdn.com/image/reality',
+      );
+      expect(
+        screen.getByRole('button', { name: 'Play Your Reality' }),
+      ).toBeInTheDocument();
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(onTrackEnriched).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows ending comparisons early with confirmation and resuming where left off', async () => {
+    const playlist = makePlaylist(4, { title: 'Long Mix' });
+    const session = submitComparison(createRankingSession(playlist), 'challenger');
+    saveRankingSession(session);
+
+    render(<MusicTierlistApp />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByLabelText('Higher-Lower Comparison Arena'),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Finish Early' }));
+    expect(
+      screen.getByRole('region', { name: 'Confirm finish early' }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View Ranking Now' }));
+
+    expect(
+      screen.getByText('Partial Ranking (Ended Early)'),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/2 of 4 tracks ranked/)).toBeInTheDocument();
+    expect(loadRankingSession()?.endedEarly).toBe(true);
+
+    const items = within(
+      screen.getByRole('list', { name: 'Ranked tracks' }),
+    ).getAllByRole('listitem');
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent('Track 1');
+    expect(items[1]).toHaveTextContent('Track 0');
+
+    // Resume Ranking returns directly to the arena at Track 3 of 4
+    fireEvent.click(screen.getByRole('button', { name: 'Resume Ranking' }));
+    expect(
+      screen.getByLabelText('Higher-Lower Comparison Arena'),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/3 of 4/)).toBeInTheDocument();
+  });
+
+  it('falls back to document.execCommand copy when navigator.clipboard is unavailable', async () => {
+    const playlist = makePlaylist(2, { title: 'LAN Mix' });
+    const origClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      'clipboard',
+    );
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: undefined,
+    });
+    const execSpy = vi.fn().mockReturnValue(true);
+    document.execCommand = execSpy;
+
+    try {
+      render(
+        <RankedListView
+          playlist={playlist}
+          rankedTracks={playlist.tracks}
+          onRankAnother={vi.fn()}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Copy Markdown' }));
+
+      await waitFor(() => {
+        expect(screen.getByRole('status')).toHaveTextContent(
+          'Copied Markdown list',
+        );
+      });
+      expect(execSpy).toHaveBeenCalledWith('copy');
+    } finally {
+      if (origClipboard) {
+        Object.defineProperty(navigator, 'clipboard', origClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
+  });
+
+  it('restores missing Spotify artwork automatically when opening a #share= link', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          meta: {
+            artworkUrl: 'https://image-cdn-ak.spotifycdn.com/image/shared-cover',
+            previewUrl: null,
+            durationMs: 113333,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    const sharedTrack = makeTrack(0, {
+      id: 'spotify:0w5CRIokPrQAAq7OdIKesr',
+      externalId: '0w5CRIokPrQAAq7OdIKesr',
+      title: 'SAVE The World',
+      artist: 'Toby Fox',
+      artworkUrl: null,
+      externalUrl: 'https://open.spotify.com/track/0w5CRIokPrQAAq7OdIKesr',
+    });
+    const sharedPlaylist = makePlaylist(1, {
+      title: 'Shared Without Img',
+      source: 'manual',
+      sourceUrl: '',
+      tracks: [sharedTrack],
+    });
+    const encoded = encodeSharePayload(sharedPlaylist, [sharedTrack]);
+    window.history.replaceState(null, '', `/#share=${encoded.payload}`);
+
+    render(<MusicTierlistApp />);
+
+    await waitFor(() => {
+      const imgs = screen.getAllByAltText('SAVE The World artwork');
+      expect(imgs.length).toBeGreaterThan(0);
+      expect(imgs[0]).toHaveAttribute(
+        'src',
+        'https://image-cdn-ak.spotifycdn.com/image/shared-cover',
+      );
+    });
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/track-meta?spotifyId=0w5CRIokPrQAAq7OdIKesr&kind=track',
+    );
+  });
+
+  it('requires confirmation before discarding an active session via Switch Playlist', async () => {
+    const playlist = makePlaylist(3, { title: 'Active Session' });
+    const session = submitComparison(createRankingSession(playlist), 'challenger');
+    saveRankingSession(session);
+
+    render(<MusicTierlistApp />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByLabelText('Higher-Lower Comparison Arena'),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch Playlist' }));
+    expect(
+      screen.getByRole('region', { name: 'Confirm switch playlist' }),
+    ).toBeInTheDocument();
+
+    // Pressing Escape dismisses confirmation without discarding session
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(
+      screen.queryByRole('region', { name: 'Confirm switch playlist' }),
+    ).not.toBeInTheDocument();
+    expect(loadRankingSession()).not.toBeNull();
+
+    // Confirming Switch Anyway clears session and returns to input screen
+    fireEvent.click(screen.getByRole('button', { name: 'Switch Playlist' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Switch Anyway' }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Playlist URL')).toBeInTheDocument();
+    });
+    expect(loadRankingSession()).toBeNull();
+  });
 });
 
 describe('PlaylistInput, Session Persistence, and URL Precedence', () => {
@@ -422,6 +680,72 @@ describe('PlaylistInput, Session Persistence, and URL Precedence', () => {
 
     expect(onLoaded).toHaveBeenCalledTimes(1);
     expect(onLoaded.mock.calls[0][0].tracks).toHaveLength(2);
+  });
+
+  it('imports Spotify Account Data Playlist1.json and lets user pick a playlist', async () => {
+    const onLoaded = vi.fn();
+    render(<PlaylistInput onPlaylistLoaded={onLoaded} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Manual / File Import' }));
+
+    const playlistExport = JSON.stringify({
+      playlists: [
+        {
+          name: 'First Mix',
+          items: [
+            {
+              track: {
+                trackName: 'Song One',
+                artistName: 'Artist One',
+                trackUri: 'spotify:track:0w5CRIokPrQAAq7OdIKesr',
+              },
+            },
+          ],
+        },
+        {
+          name: 'Second Mix',
+          items: [
+            {
+              track: {
+                trackName: 'Song Two',
+                artistName: 'Artist Two',
+                trackUri: 'spotify:track:21DN9F04vn9eCW5PA2AAVN',
+              },
+            },
+            {
+              track: {
+                trackName: 'Song Three',
+                artistName: 'Artist Three',
+                trackUri: 'spotify:track:5W3cjX2J3tjhG8zb6u0qHn',
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const file = new File([playlistExport], 'Playlist1.json', {
+      type: 'application/json',
+    });
+    const fileInput = screen.getByLabelText(/Upload \.txt/i);
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: 'Imported playlists' })).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('First Mix')).toBeInTheDocument();
+    expect(screen.getByText('Second Mix')).toBeInTheDocument();
+
+    const rankButtons = screen.getAllByRole('button', { name: 'Rank Playlist' });
+    fireEvent.click(rankButtons[1]);
+
+    expect(onLoaded).toHaveBeenCalledTimes(1);
+    expect(onLoaded.mock.calls[0][0].title).toBe('Second Mix');
+    expect(onLoaded.mock.calls[0][0].tracks).toHaveLength(2);
+    expect(onLoaded.mock.calls[0][0].tracks[0].embedUrl).toBe(
+      'https://open.spotify.com/embed/track/21DN9F04vn9eCW5PA2AAVN',
+    );
   });
 
   it('persists session safely, clears corrupt JSON, and falls back on QuotaExceededError', () => {

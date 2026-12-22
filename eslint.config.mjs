@@ -13,6 +13,7 @@ const eslintConfig = [
   {
     ignores: [
       '.next/**',
+      '.github/**',
       'node_modules/**',
       'playwright-report/**',
       'test-results/**',

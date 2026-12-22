@@ -119,6 +119,13 @@ function validateSessionShape(raw: unknown): RankingSession | null {
     ? raw.history.filter(isValidUndoDelta)
     : [];
 
+  const endedEarly =
+    raw.endedEarly === true &&
+    raw.status === 'completed' &&
+    raw.nextIndex < raw.playlist.tracks.length &&
+    raw.low < raw.high &&
+    raw.high <= raw.rankedIds.length;
+
   return {
     version: 1,
     playlist: raw.playlist,
@@ -128,6 +135,7 @@ function validateSessionShape(raw: unknown): RankingSession | null {
     high: raw.high,
     comparisonsCompleted: raw.comparisonsCompleted,
     status: raw.status,
+    ...(endedEarly ? { endedEarly: true } : {}),
     history,
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,

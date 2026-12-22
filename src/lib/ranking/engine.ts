@@ -23,6 +23,8 @@ export interface RankingSession {
   high: number;
   comparisonsCompleted: number;
   status: 'in_progress' | 'completed';
+  /** True when the user chose to end comparisons early before placing all tracks. */
+  endedEarly?: boolean;
   history: UndoDelta[];
   createdAt: string;
   updatedAt: string;
@@ -235,7 +237,48 @@ export function undoLastComparison(session: RankingSession): RankingSession {
     high: delta.prevHigh,
     comparisonsCompleted: delta.prevComparisonsCompleted,
     status: 'in_progress',
+    endedEarly: false,
     history: newHistory,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Ends an in-progress ranking session early so the user can view and export
+ * the tracks placed so far while keeping state intact to resume later.
+ */
+export function finishSessionEarly(session: RankingSession): RankingSession {
+  if (session.status === 'completed') {
+    return session;
+  }
+
+  return {
+    ...session,
+    status: 'completed',
+    endedEarly: true,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Resumes a session that was ended early, returning to the exact comparison
+ * where the user left off.
+ */
+export function resumeEarlySession(session: RankingSession): RankingSession {
+  if (
+    session.status !== 'completed' ||
+    !session.endedEarly ||
+    session.nextIndex >= session.playlist.tracks.length ||
+    session.low >= session.high ||
+    session.high > session.rankedIds.length
+  ) {
+    return session;
+  }
+
+  return {
+    ...session,
+    status: 'in_progress',
+    endedEarly: false,
     updatedAt: new Date().toISOString(),
   };
 }

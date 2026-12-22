@@ -323,7 +323,7 @@ test.describe('Music Playlist Higher-Lower Ranker E2E', () => {
     // Verify #share= link copies UTF-8 payload and opens read-only in a new page without clobbering localStorage
     await page.getByRole('button', { name: 'Copy Shareable Link' }).click();
     await expect(page.getByRole('status')).toContainText(
-      'Copied shareable results link!',
+      'Copied shareable results link',
     );
 
     const shareUrl = await page.evaluate(() => navigator.clipboard.readText());

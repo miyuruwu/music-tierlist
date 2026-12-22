@@ -12,7 +12,18 @@ export interface SharedTrackEntry {
   a: string;
   u?: string;
   img?: string;
+  /** Compact 22-char Spotify track ID (expands to https://open.spotify.com/track/<id>). */
+  s?: string;
+  /** Compact 11-char YouTube video ID (expands to https://www.youtube.com/watch?v=<id>). */
+  y?: string;
 }
+
+const COMPACT_SPOTIFY_TRACK_URL_RE =
+  /^https?:\/\/open\.spotify\.com\/track\/([A-Za-z0-9]{22})(?:[/?#]|$)/i;
+const COMPACT_YOUTUBE_URL_RE =
+  /^https?:\/\/(?:(?:www|m|music)\.)?(?:youtube\.com\/watch\?(?:[^#]*&)?v=|youtu\.be\/)([A-Za-z0-9_-]{11})(?:[&#?]|$)/i;
+const COMPACT_SPOTIFY_ID_RE = /^[A-Za-z0-9]{22}$/;
+const COMPACT_YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
 export interface SharedRankingPayload {
   v: 1;
@@ -31,8 +42,21 @@ function normalizeInlineText(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').trim();
 }
 
+function escapeMarkdownText(value: string): string {
+  return normalizeInlineText(value).replace(/([\\`*_{}[\]()#+\-!<>|])/g, '\\$1');
+}
+
+function escapeMarkdownUrl(url: string): string {
+  return url.replace(/\(/g, '%28').replace(/\)/g, '%29');
+}
+
+const CSV_FORMULA_PREFIX_RE = /^[\t\r\n ]*[=+\-@]/;
+
 function escapeCsvField(value: string | number): string {
-  const str = String(value);
+  let str = String(value);
+  if (typeof value === 'string' && CSV_FORMULA_PREFIX_RE.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -101,10 +125,10 @@ export function exportAsMarkdown(
 
   rankedTracks.forEach((track, index) => {
     const rank = index + 1;
-    const title = normalizeInlineText(track.title);
-    const artist = normalizeInlineText(track.artist);
+    const title = escapeMarkdownText(track.title);
+    const artist = escapeMarkdownText(track.artist);
     const safeUrl = sanitizeHttpUrl(track.externalUrl);
-    const suffix = safeUrl ? ` ([Link](${safeUrl}))` : '';
+    const suffix = safeUrl ? ` ([Link](${escapeMarkdownUrl(safeUrl)}))` : '';
     lines.push(`${rank}. **${title}** — ${artist}${suffix}`);
   });
 
@@ -224,25 +248,110 @@ export function encodeSharePayload(
     return { payload: fullEncoded, urlTooLong: false };
   }
 
+  // Tier 2: compact Spotify/YouTube IDs (`s` / `y`) instead of full URLs and drop
+  // long `img` URLs so playlists up to ~80-100 tracks keep links and restore artwork.
+  const compactLinksPayload: SharedRankingPayload = {
+    v: 1,
+    title: playlist.title,
+    source: playlist.source,
+    sourceUrl: safeSourceUrl,
+    tracks: rankedTracks.map((track) => {
+      const entry: SharedTrackEntry = {
+        t: track.title,
+        a: track.artist,
+      };
+      const safeExternal = sanitizeHttpUrl(track.externalUrl);
+      const spMatch = safeExternal
+        ? COMPACT_SPOTIFY_TRACK_URL_RE.exec(safeExternal)
+        : null;
+      const ytMatch = safeExternal
+        ? COMPACT_YOUTUBE_URL_RE.exec(safeExternal)
+        : null;
+
+      if (spMatch) {
+        entry.s = spMatch[1];
+      } else if (
+        track.source === 'spotify' &&
+        track.externalId &&
+        COMPACT_SPOTIFY_ID_RE.test(track.externalId.trim())
+      ) {
+        entry.s = track.externalId.trim();
+      } else if (ytMatch) {
+        entry.y = ytMatch[1];
+      } else if (
+        track.source === 'youtube' &&
+        track.externalId &&
+        COMPACT_YOUTUBE_ID_RE.test(track.externalId.trim())
+      ) {
+        entry.y = track.externalId.trim();
+      } else if (safeExternal) {
+        entry.u = safeExternal;
+      }
+      return entry;
+    }),
+  };
+
+  const compactLinksEncoded = encodeBase64Url(
+    encoder.encode(JSON.stringify(compactLinksPayload)),
+  );
+  if (compactLinksEncoded.length <= MAX_SHARE_PAYLOAD_LENGTH) {
+    return { payload: compactLinksEncoded, urlTooLong: false };
+  }
+
+  // Tier 2.5: if still over budget, keep compact IDs on as many top tracks as fit
+  // (so at least the top podium and leading tracks still restore artwork).
+  const minimalTracks: SharedTrackEntry[] = rankedTracks.map((track) => ({
+    t: track.title,
+    a: track.artist,
+  }));
   const minimalPayload: SharedRankingPayload = {
     v: 1,
     title: playlist.title,
     source: playlist.source,
     sourceUrl: safeSourceUrl,
-    tracks: rankedTracks.map((track) => ({
-      t: track.title,
-      a: track.artist,
-    })),
+    tracks: minimalTracks,
   };
 
   const minimalEncoded = encodeBase64Url(
     encoder.encode(JSON.stringify(minimalPayload)),
   );
-  if (minimalEncoded.length <= MAX_SHARE_PAYLOAD_LENGTH) {
-    return { payload: minimalEncoded, urlTooLong: false };
+  if (minimalEncoded.length > MAX_SHARE_PAYLOAD_LENGTH) {
+    return { payload: '', urlTooLong: true };
   }
 
-  return { payload: '', urlTooLong: true };
+  // Binary search how many leading tracks can retain compact `s`/`y` IDs within budget.
+  const hasAnyCompactId = compactLinksPayload.tracks.some((t) => t.s || t.y);
+  if (hasAnyCompactId) {
+    let lo = 0;
+    let hi = rankedTracks.length;
+    let bestEncoded = minimalEncoded;
+
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      const hybridTracks = minimalTracks.map((base, idx) => {
+        if (idx >= mid) return base;
+        const compact = compactLinksPayload.tracks[idx];
+        if (compact.s) return { ...base, s: compact.s };
+        if (compact.y) return { ...base, y: compact.y };
+        return base;
+      });
+      const candidate = encodeBase64Url(
+        encoder.encode(
+          JSON.stringify({ ...minimalPayload, tracks: hybridTracks }),
+        ),
+      );
+      if (candidate.length <= MAX_SHARE_PAYLOAD_LENGTH) {
+        bestEncoded = candidate;
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+
+    return { payload: bestEncoded, urlTooLong: false };
+  }
+
+  return { payload: minimalEncoded, urlTooLong: false };
 }
 
 /**
@@ -286,7 +395,8 @@ export function decodeSharePayload(hash: string): SharedRankingPayload | null {
     typeof record.title !== 'string' ||
     !isValidPlaylistSource(record.source) ||
     typeof record.sourceUrl !== 'string' ||
-    !Array.isArray(record.tracks)
+    !Array.isArray(record.tracks) ||
+    record.tracks.length === 0
   ) {
     return null;
   }
@@ -307,6 +417,16 @@ export function decodeSharePayload(hash: string): SharedRankingPayload | null {
     const safeUrl = sanitizeHttpUrl(rawEntry.u);
     if (safeUrl) {
       cleanEntry.u = safeUrl;
+    } else if (
+      typeof rawEntry.s === 'string' &&
+      COMPACT_SPOTIFY_ID_RE.test(rawEntry.s.trim())
+    ) {
+      cleanEntry.u = `https://open.spotify.com/track/${rawEntry.s.trim()}`;
+    } else if (
+      typeof rawEntry.y === 'string' &&
+      COMPACT_YOUTUBE_ID_RE.test(rawEntry.y.trim())
+    ) {
+      cleanEntry.u = `https://www.youtube.com/watch?v=${rawEntry.y.trim()}`;
     }
     const safeImg = sanitizeHttpUrl(rawEntry.img);
     if (safeImg) {

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   createRankingSession,
+  finishSessionEarly,
   getCurrentMatchup,
   getRankedTracks,
   getRankingProgress,
+  resumeEarlySession,
   submitComparison,
   undoLastComparison,
 } from '@/lib/ranking/engine';
@@ -221,5 +223,26 @@ describe('ranking engine', () => {
       'track:1',
       'track:0',
     ]);
+  });
+
+  it('supports finishing early and resuming at the exact saved matchup', () => {
+    const playlist = makePlaylist(5);
+    const s0 = createRankingSession(playlist);
+    const s1 = submitComparison(s0, 'challenger'); // rankedIds: [track:1, track:0], nextIndex: 2
+
+    const ended = finishSessionEarly(s1);
+    expect(ended.status).toBe('completed');
+    expect(ended.endedEarly).toBe(true);
+    expect(getCurrentMatchup(ended)).toBeNull();
+    expect(getRankedTracks(ended).map((t) => t.id)).toEqual([
+      'track:1',
+      'track:0',
+    ]);
+
+    const resumed = resumeEarlySession(ended);
+    expect(resumed.status).toBe('in_progress');
+    expect(resumed.endedEarly).toBe(false);
+    expect(getCurrentMatchup(resumed)?.challenger.id).toBe('track:2');
+    expect(resumed.comparisonsCompleted).toBe(1);
   });
 });

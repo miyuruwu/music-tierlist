@@ -1,6 +1,14 @@
 import { NextResponse } from 'next/server';
 import { ingestPlaylist } from '@/lib/ingestion';
+import {
+  getClientIp,
+  isAllowedOrigin,
+  SlidingWindowRateLimiter,
+} from '@/lib/server/rateLimit';
 import type { PlaylistApiResponse, PlaylistErrorCode } from '@/lib/types';
+
+const MAX_PLAYLIST_BODY_BYTES = 4_096;
+const playlistRateLimiter = new SlidingWindowRateLimiter(30, 60_000);
 
 function errorCodeToHttpStatus(code: PlaylistErrorCode): number {
   switch (code) {
@@ -26,9 +34,83 @@ function errorCodeToHttpStatus(code: PlaylistErrorCode): number {
 export async function POST(
   request: Request,
 ): Promise<NextResponse<PlaylistApiResponse>> {
+  if (!isAllowedOrigin(request)) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: {
+          code: 'INVALID_URL',
+          message: 'Cross-origin requests are not allowed.',
+        },
+      },
+      { status: 403 },
+    );
+  }
+
+  const rate = playlistRateLimiter.check(getClientIp(request));
+  if (!rate.allowed) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: {
+          code: 'RATE_LIMITED',
+          message:
+            'Too many playlist requests. Please wait a moment and try again.',
+        },
+      },
+      {
+        status: 429,
+        headers: { 'Retry-After': String(rate.retryAfterSec) },
+      },
+    );
+  }
+
+  const contentLength = Number(request.headers.get('content-length') ?? '0');
+  if (Number.isFinite(contentLength) && contentLength > MAX_PLAYLIST_BODY_BYTES) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: {
+          code: 'INVALID_URL',
+          message: 'Request body is too large.',
+        },
+      },
+      { status: 413 },
+    );
+  }
+
+  let rawText: string;
+  try {
+    rawText = await request.text();
+  } catch {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: {
+          code: 'INVALID_URL',
+          message: 'Could not read request body.',
+        },
+      },
+      { status: 400 },
+    );
+  }
+
+  if (new TextEncoder().encode(rawText).byteLength > MAX_PLAYLIST_BODY_BYTES) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: {
+          code: 'INVALID_URL',
+          message: 'Request body is too large.',
+        },
+      },
+      { status: 413 },
+    );
+  }
+
   let body: unknown;
   try {
-    body = await request.json();
+    body = JSON.parse(rawText);
   } catch {
     return NextResponse.json(
       {
@@ -66,9 +148,13 @@ export async function POST(
     if (result.ok) {
       return NextResponse.json(result, { status: 200 });
     }
-    return NextResponse.json(result, {
-      status: errorCodeToHttpStatus(result.error.code),
-    });
+    const status = errorCodeToHttpStatus(result.error.code);
+    // Do not leak raw internal transport details on 5xx responses
+    const safeError =
+      status >= 500
+        ? { code: result.error.code, message: result.error.message }
+        : result.error;
+    return NextResponse.json({ ok: false, error: safeError }, { status });
   } catch {
     return NextResponse.json(
       {

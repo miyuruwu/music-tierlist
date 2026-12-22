@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { POST } from '@/app/api/playlist/route';
+import { GET as GET_TRACK_META } from '@/app/api/track-meta/route';
+import { parseSpotifyTrackEmbedHtml } from '@/lib/ingestion/spotifyTrackMeta';
 import type { PlaylistApiResponse } from '@/lib/types';
 
 const FIXTURES_DIR = path.resolve(process.cwd(), 'tests', 'fixtures');
@@ -202,5 +204,137 @@ describe('POST /api/playlist route handler', () => {
     );
     const rNet = await POST(makeJsonRequest({ url: spotifyUrl }));
     expect(rNet.status).toBe(504);
+
+    // Oversized body -> 413
+    const hugeBody = JSON.stringify({ url: 'https://open.spotify.com/playlist/' + 'a'.repeat(5000) });
+    const rHuge = await POST(makeJsonRequest(hugeBody));
+    expect(rHuge.status).toBe(413);
+
+    // Cross-origin Origin header -> 403
+    const crossOriginReq = new Request('http://localhost:3000/api/playlist', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ url: spotifyUrl }),
+    });
+    const rCross = await POST(crossOriginReq);
+    expect(rCross.status).toBe(403);
+  });
+});
+
+describe('GET /api/track-meta and parseSpotifyTrackEmbedHtml', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('extracts visualIdentity.image, audioPreview.url, and duration from Spotify track embed HTML', () => {
+    const html = `<html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(
+      {
+        props: {
+          pageProps: {
+            state: {
+              data: {
+                entity: {
+                  duration: 113333,
+                  audioPreview: {
+                    url: 'https://p.scdn.co/mp3-preview/sample123',
+                  },
+                  visualIdentity: {
+                    image: [
+                      {
+                        url: 'https://image-cdn-ak.spotifycdn.com/image/small',
+                        maxWidth: 64,
+                        maxHeight: 64,
+                      },
+                      {
+                        url: 'https://image-cdn-ak.spotifycdn.com/image/large',
+                        maxWidth: 640,
+                        maxHeight: 640,
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    )}</script></body></html>`;
+
+    const meta = parseSpotifyTrackEmbedHtml(html);
+    expect(meta).toEqual({
+      artworkUrl: 'https://image-cdn-ak.spotifycdn.com/image/large',
+      previewUrl: 'https://p.scdn.co/mp3-preview/sample123',
+      durationMs: 113333,
+    });
+  });
+
+  it('returns 400 for invalid spotifyId and 200 with metadata for valid spotifyId', async () => {
+    const badRes = await GET_TRACK_META(
+      new Request('http://localhost:3000/api/track-meta?spotifyId=bad!'),
+    );
+    expect(badRes.status).toBe(400);
+
+    const embedHtml = `<html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(
+      {
+        props: {
+          pageProps: {
+            state: {
+              data: {
+                entity: {
+                  duration: 215000,
+                  audioPreview: {
+                    url: 'https://p.scdn.co/mp3-preview/abc999',
+                  },
+                  visualIdentity: {
+                    image: [
+                      {
+                        url: 'https://image-cdn-ak.spotifycdn.com/image/cover640',
+                        maxWidth: 640,
+                        maxHeight: 640,
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    )}</script></body></html>`;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/embed/track/0w5CRIokPrQAAq7OdIKesr')) {
+          return new Response(embedHtml, { status: 200 });
+        }
+        return new Response('', { status: 404 });
+      }),
+    );
+
+    const okRes = await GET_TRACK_META(
+      new Request(
+        'http://localhost:3000/api/track-meta?spotifyId=0w5CRIokPrQAAq7OdIKesr',
+      ),
+    );
+    expect(okRes.status).toBe(200);
+    const body = (await okRes.json()) as {
+      ok: boolean;
+      meta: {
+        artworkUrl: string | null;
+        previewUrl: string | null;
+        durationMs: number | null;
+      };
+    };
+    expect(body.ok).toBe(true);
+    expect(body.meta).toEqual({
+      artworkUrl: 'https://image-cdn-ak.spotifycdn.com/image/cover640',
+      previewUrl: 'https://p.scdn.co/mp3-preview/abc999',
+      durationMs: 215000,
+    });
   });
 });
