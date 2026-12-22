@@ -1,0 +1,71 @@
+@import "tailwindcss";
+
+:root {
+  --bg-base: #09090f;
+  --bg-surface: #12131d;
+  --bg-elevated: #1a1c2b;
+  --bg-card: #161826;
+  --border-subtle: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.22);
+  --text-primary: #f5f7ff;
+  --text-secondary: #a7aec4;
+  --text-muted: #707892;
+  --accent-primary: #1db954;
+  --accent-primary-hover: #22d361;
+  --accent-secondary: #ff3b5c;
+  --accent-secondary-hover: #ff5673;
+  --accent-indigo: #6366f1;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji",
+    "Segoe UI Emoji";
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background-color: var(--bg-base);
+  background-image:
+    radial-gradient(ellipse 80% 50% at 20% -10%, rgba(29, 185, 84, 0.14), transparent),
+    radial-gradient(ellipse 70% 50% at 85% 0%, rgba(99, 102, 241, 0.15), transparent);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+button:not(:disabled) {
+  cursor: pointer;
+}
+
+/* Subtle custom scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-base);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}

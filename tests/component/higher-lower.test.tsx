@@ -1,0 +1,541 @@
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
+import {
+  createRankingSession,
+  getRankedTracks,
+  submitComparison,
+  undoLastComparison,
+  type ChoiceSide,
+} from '@/lib/ranking/engine';
+import { encodeSharePayload } from '@/lib/share/export';
+import {
+  clearRankingSession,
+  loadRankingSession,
+  saveRankingSession,
+  SESSION_STORAGE_KEY,
+} from '@/lib/storage/session';
+import type { Playlist, Track } from '@/lib/types';
+import { HigherLowerArena } from '@/components/HigherLowerArena';
+import { MusicTierlistApp } from '@/components/MusicTierlistApp';
+import { PlaylistInput } from '@/components/PlaylistInput';
+import { RankedListView } from '@/components/RankedListView';
+import { TrackCard } from '@/components/TrackCard';
+
+function makeTrack(index: number, overrides?: Partial<Track>): Track {
+  return {
+    id: `spotify:track-${index}`,
+    externalId: `track-${index}`,
+    source: 'spotify',
+    title: `Track ${index}`,
+    artist: `Artist ${index}`,
+    artworkUrl: `https://i.scdn.co/image/art-${index}.jpg`,
+    previewUrl: `https://p.scdn.co/mp3-preview/prev-${index}`,
+    embedUrl: `https://open.spotify.com/embed/track/track-${index}`,
+    externalUrl: `https://open.spotify.com/track/track-${index}`,
+    durationMs: 185_000,
+    originalIndex: index,
+    ...overrides,
+  };
+}
+
+function makePlaylist(count: number, overrides?: Partial<Playlist>): Playlist {
+  const tracks = Array.from({ length: count }, (_, i) => makeTrack(i));
+  return {
+    id: 'spotify:pl-test',
+    source: 'spotify',
+    title: 'Test Vibes',
+    artworkUrl: 'https://i.scdn.co/image/pl.jpg',
+    sourceUrl: 'https://open.spotify.com/playlist/pl-test',
+    tracks,
+    ...overrides,
+  };
+}
+
+function ArenaHarness({ playlist }: { playlist: Playlist }) {
+  const [session, setSession] = useState(() => createRankingSession(playlist));
+
+  if (session.status === 'completed') {
+    return (
+      <RankedListView
+        playlist={session.playlist}
+        rankedTracks={getRankedTracks(session)}
+        comparisonsCompleted={session.comparisonsCompleted}
+        canUndo={session.history.length > 0}
+        onUndo={() => setSession((prev) => undoLastComparison(prev))}
+        onRankAnother={() => setSession(createRankingSession(playlist))}
+      />
+    );
+  }
+
+  return (
+    <HigherLowerArena
+      session={session}
+      onCompare={(winner: ChoiceSide) =>
+        setSession((prev) => submitComparison(prev, winner))
+      }
+      onUndo={() => setSession((prev) => undoLastComparison(prev))}
+      onReset={() => setSession(createRankingSession(playlist))}
+    />
+  );
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  window.history.replaceState(null, '', '/');
+  vi.restoreAllMocks();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('TrackCard component', () => {
+  it('renders metadata, formatted duration, and artwork fallback on null or broken img', () => {
+    const trackWithArt = makeTrack(0, {
+      title: 'Midnight City',
+      artist: 'M83',
+      durationMs: 243_000,
+    });
+
+    const { rerender } = render(
+      <TrackCard
+        track={trackWithArt}
+        roleLabel="Challenger"
+        onPickHigher={vi.fn()}
+        isPlaying={false}
+        onTogglePlay={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Midnight City')).toBeInTheDocument();
+    expect(screen.getByText('M83')).toBeInTheDocument();
+    expect(screen.getByText('4:03')).toBeInTheDocument();
+
+    const img = screen.getByAltText('Midnight City artwork');
+    expect(img).toHaveAttribute('src', 'https://i.scdn.co/image/art-0.jpg');
+
+    fireEvent.error(img);
+    expect(screen.getByTestId('track-artwork-fallback')).toBeInTheDocument();
+
+    const trackNoArt = makeTrack(1, {
+      title: 'No Cover',
+      artist: 'Indie Band',
+      artworkUrl: null,
+      durationMs: 65_000,
+    });
+
+    rerender(
+      <TrackCard
+        key={trackNoArt.id}
+        track={trackNoArt}
+        roleLabel="Incumbent • #1 of 1"
+        onPickHigher={vi.fn()}
+        isPlaying={false}
+        onTogglePlay={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('1:05')).toBeInTheDocument();
+    expect(screen.getByTestId('track-artwork-fallback')).toBeInTheDocument();
+  });
+
+  it('handles audio preview play/pause and falls back gracefully without blocking comparison', async () => {
+    const onTogglePlay = vi.fn();
+    const onPickHigher = vi.fn();
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockResolvedValue(undefined);
+    const pauseSpy = vi
+      .spyOn(HTMLMediaElement.prototype, 'pause')
+      .mockImplementation(() => {});
+
+    const track = makeTrack(0, { title: 'Preview Song' });
+    const { rerender } = render(
+      <TrackCard
+        track={track}
+        roleLabel="Challenger"
+        onPickHigher={onPickHigher}
+        isPlaying={false}
+        onTogglePlay={onTogglePlay}
+      />,
+    );
+
+    const playBtn = screen.getByRole('button', { name: 'Play Preview Song' });
+    fireEvent.click(playBtn);
+    expect(onTogglePlay).toHaveBeenCalledWith(track.id);
+
+    rerender(
+      <TrackCard
+        track={track}
+        roleLabel="Challenger"
+        onPickHigher={onPickHigher}
+        isPlaying={true}
+        onTogglePlay={onTogglePlay}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(playSpy).toHaveBeenCalled();
+    });
+    expect(screen.getByRole('button', { name: 'Pause Preview Song' })).toBeInTheDocument();
+
+    rerender(
+      <TrackCard
+        track={track}
+        roleLabel="Challenger"
+        onPickHigher={onPickHigher}
+        isPlaying={false}
+        onTogglePlay={onTogglePlay}
+      />,
+    );
+    expect(pauseSpy).toHaveBeenCalled();
+
+    // Rejected play() promise shows fallback without disabling Pick Higher
+    playSpy.mockRejectedValueOnce(new Error('NotAllowedError'));
+    rerender(
+      <TrackCard
+        track={track}
+        roleLabel="Challenger"
+        onPickHigher={onPickHigher}
+        isPlaying={true}
+        onTogglePlay={onTogglePlay}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Audio preview unavailable')).toBeInTheDocument();
+    });
+
+    const pickBtn = screen.getByRole('button', { name: 'Pick Preview Song higher' });
+    expect(pickBtn).toBeEnabled();
+    fireEvent.click(pickBtn);
+    expect(onPickHigher).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows unavailable notice when previewUrl is null and handles <audio> error events', () => {
+    const trackNoPreview = makeTrack(0, {
+      title: 'YouTube Song',
+      previewUrl: null,
+      externalUrl: 'https://www.youtube.com/watch?v=abc',
+    });
+
+    const { container, rerender } = render(
+      <TrackCard
+        track={trackNoPreview}
+        roleLabel="Challenger"
+        onPickHigher={vi.fn()}
+        isPlaying={false}
+        onTogglePlay={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Audio preview unavailable')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Open Link/i })).toHaveAttribute(
+      'href',
+      'https://www.youtube.com/watch?v=abc',
+    );
+    expect(
+      screen.getByRole('button', { name: 'Pick YouTube Song higher' }),
+    ).toBeEnabled();
+
+    const brokenAudioTrack = makeTrack(1, { title: 'Broken Stream' });
+    rerender(
+      <TrackCard
+        key={brokenAudioTrack.id}
+        track={brokenAudioTrack}
+        roleLabel="Challenger"
+        onPickHigher={vi.fn()}
+        isPlaying={false}
+        onTogglePlay={vi.fn()}
+      />,
+    );
+
+    const audioEl = container.querySelector('audio');
+    expect(audioEl).not.toBeNull();
+    fireEvent.error(audioEl!);
+    expect(screen.getByText('Audio preview unavailable')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Pick Broken Stream higher' }),
+    ).toBeEnabled();
+  });
+
+  it('mounts iframe only for allowlisted embed URLs and blocks unsafe embed URLs', () => {
+    const allowlisted = makeTrack(0, {
+      title: 'Embeddable Song',
+      embedUrl: 'https://www.youtube.com/embed/dQw4w9WgXcQ',
+    });
+
+    const { rerender } = render(
+      <TrackCard
+        track={allowlisted}
+        roleLabel="Challenger"
+        onPickHigher={vi.fn()}
+        isPlaying={false}
+        onTogglePlay={vi.fn()}
+      />,
+    );
+
+    const embedToggle = screen.getByRole('button', { name: 'Embed Player' });
+    fireEvent.click(embedToggle);
+
+    const iframe = screen.getByTitle('Play Embeddable Song');
+    expect(iframe).toHaveAttribute('src', 'https://www.youtube.com/embed/dQw4w9WgXcQ');
+
+    const unsafeTrack = makeTrack(1, {
+      title: 'Unsafe Embed Song',
+      embedUrl: 'https://evil.example.com/embed/hack',
+    });
+
+    rerender(
+      <TrackCard
+        key={unsafeTrack.id}
+        track={unsafeTrack}
+        roleLabel="Challenger"
+        onPickHigher={vi.fn()}
+        isPlaying={false}
+        onTogglePlay={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: 'Embed Player' })).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Play Unsafe Embed Song')).not.toBeInTheDocument();
+  });
+});
+
+describe('HigherLowerArena, Undo, and RankedListView flow', () => {
+  it('completes a 4-track ranking, supports Undo from completed state, and renders every track once', () => {
+    const playlist = makePlaylist(4);
+    render(<ArenaHarness playlist={playlist} />);
+
+    // Track 2 of 4: Track 1 (Challenger) vs Track 0 (Incumbent #1 of 1)
+    expect(screen.getByText(/2 of 4/)).toBeInTheDocument();
+    expect(screen.getByText('Incumbent • #1 of 1')).toBeInTheDocument();
+
+    // Always pick Challenger so final order becomes Track 3, Track 2, Track 1, Track 0
+    fireEvent.click(screen.getByRole('button', { name: 'Pick Track 1 higher' }));
+
+    // Track 3 of 4 inserting into [Track 1, Track 0]:
+    // 1st comparison: mid = 1 -> Track 2 vs Track 0 (#2 of 2)
+    expect(screen.getByText(/3 of 4/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Pick Track 2 higher' }));
+    // 2nd comparison: mid = 0 -> Track 2 vs Track 1 (#1 of 2)
+    fireEvent.click(screen.getByRole('button', { name: 'Pick Track 2 higher' }));
+
+    // Track 4 of 4 inserting into [Track 2, Track 1, Track 0]:
+    // 1st comparison: mid = 1 -> Track 3 vs Track 1 (#2 of 3)
+    expect(screen.getByText(/4 of 4/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Pick Track 3 higher' }));
+    // Final comparison: mid = 0 -> Track 3 vs Track 2 (#1 of 3)
+    fireEvent.click(screen.getByRole('button', { name: 'Pick Track 3 higher' }));
+
+    // Now completed -> RankedListView
+    expect(screen.getByText('Final Ranked List')).toBeInTheDocument();
+    const rankedList = screen.getByRole('list', { name: 'Ranked tracks' });
+    const items = within(rankedList).getAllByRole('listitem');
+    expect(items).toHaveLength(4);
+    expect(items[0]).toHaveTextContent('Track 3');
+    expect(items[1]).toHaveTextContent('Track 2');
+    expect(items[2]).toHaveTextContent('Track 1');
+    expect(items[3]).toHaveTextContent('Track 0');
+
+    // Top 3 podium highlights exist
+    expect(screen.getByTestId('podium-rank-1')).toHaveTextContent('Track 3');
+    expect(screen.getByTestId('podium-rank-2')).toHaveTextContent('Track 2');
+    expect(screen.getByTestId('podium-rank-3')).toHaveTextContent('Track 1');
+
+    // Undo Last Choice from completed state returns to final matchup
+    fireEvent.click(screen.getByRole('button', { name: 'Undo Last Choice' }));
+    expect(screen.getByLabelText('Higher-Lower Comparison Arena')).toBeInTheDocument();
+    expect(screen.getByText('Track 3')).toBeInTheDocument();
+    expect(screen.getByText('Track 2')).toBeInTheDocument();
+
+    // Pick Incumbent (Track 2) instead -> final order becomes Track 2, Track 3, Track 1, Track 0
+    fireEvent.click(screen.getByRole('button', { name: 'Pick Track 2 higher' }));
+    const updatedItems = within(
+      screen.getByRole('list', { name: 'Ranked tracks' }),
+    ).getAllByRole('listitem');
+    expect(updatedItems[0]).toHaveTextContent('Track 2');
+    expect(updatedItems[1]).toHaveTextContent('Track 3');
+    expect(updatedItems[2]).toHaveTextContent('Track 1');
+    expect(updatedItems[3]).toHaveTextContent('Track 0');
+  });
+
+  it('pauses/resets active audio when advancing matchups and supports keyboard shortcuts', () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+
+    const playlist = makePlaylist(3);
+    render(<ArenaHarness playlist={playlist} />);
+
+    // Start playing Track 1 preview
+    fireEvent.click(screen.getByRole('button', { name: 'Play Track 1' }));
+    expect(screen.getByRole('button', { name: 'Pause Track 1' })).toBeInTheDocument();
+
+    // Use keyboard shortcut '1' to pick Challenger (Track 1)
+    fireEvent.keyDown(window, { key: '1' });
+
+    // Next matchup: Track 2 vs Track 1; audio should be stopped (no Pause button active)
+    expect(screen.queryByRole('button', { name: /^Pause / })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Play Track 2' })).toBeInTheDocument();
+  });
+});
+
+describe('PlaylistInput, Session Persistence, and URL Precedence', () => {
+  it('supports manual import fallback and displays structured API errors', async () => {
+    const onLoaded = vi.fn();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          error: {
+            code: 'PRIVATE_OR_UNAVAILABLE',
+            message: 'This playlist is private.',
+          },
+        }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    render(<PlaylistInput onPlaylistLoaded={onLoaded} />);
+
+    fireEvent.change(screen.getByLabelText('Playlist URL'), {
+      target: { value: 'https://open.spotify.com/playlist/abc123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Load Playlist' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('PRIVATE_OR_UNAVAILABLE');
+    });
+
+    // Switch to manual import via helpful CTA
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Switch to Manual / File Import' }),
+    );
+    fireEvent.change(screen.getByLabelText(/Paste Track List/i), {
+      target: { value: 'Artist A - Song One\nArtist B - Song Two' },
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Import Tracks & Start Ranking' }),
+    );
+
+    expect(onLoaded).toHaveBeenCalledTimes(1);
+    expect(onLoaded.mock.calls[0][0].tracks).toHaveLength(2);
+  });
+
+  it('persists session safely, clears corrupt JSON, and falls back on QuotaExceededError', () => {
+    localStorage.setItem(SESSION_STORAGE_KEY, '{corrupt json');
+    expect(loadRankingSession()).toBeNull();
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+
+    const playlist = makePlaylist(3);
+    const session = submitComparison(createRankingSession(playlist), 'challenger');
+    expect(session.history).toHaveLength(1);
+
+    // First setItem throws QuotaExceededError, second succeeds (stripped history)
+    const setItemSpy = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementationOnce(() => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      });
+
+    saveRankingSession(session);
+    expect(setItemSpy).toHaveBeenCalledTimes(2);
+    const loaded = loadRankingSession();
+    expect(loaded).not.toBeNull();
+    expect(loaded?.history).toEqual([]);
+
+    // Both failing fails softly without throwing
+    setItemSpy.mockImplementation(() => {
+      throw new Error('Storage disabled');
+    });
+    expect(() => saveRankingSession(session)).not.toThrow();
+    clearRankingSession();
+  });
+
+  it('respects #share= URL precedence without overwriting saved localStorage session', async () => {
+    const myPlaylist = makePlaylist(3, { title: 'My Saved Mix' });
+    const mySession = createRankingSession(myPlaylist);
+    saveRankingSession(mySession);
+
+    const sharedPlaylist = makePlaylist(2, { title: 'Friend Shared List' });
+    const encoded = encodeSharePayload(sharedPlaylist, sharedPlaylist.tracks);
+    window.history.replaceState(null, '', `/#share=${encoded.payload}`);
+
+    render(<MusicTierlistApp />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Friend Shared List')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Shared Ranking (Read-Only)')).toBeInTheDocument();
+
+    // localStorage session was NOT overwritten or cleared
+    expect(loadRankingSession()?.playlist.title).toBe('My Saved Mix');
+
+    // Clicking Back to My Session restores saved session
+    fireEvent.click(screen.getByRole('button', { name: 'Back to My Session' }));
+    await waitFor(() => {
+      expect(screen.getByText('My Saved Mix')).toBeInTheDocument();
+    });
+    expect(screen.getByLabelText('Higher-Lower Comparison Arena')).toBeInTheDocument();
+  });
+
+  it('falls through on corrupt #share= and auto-loads ?playlist= query parameter', async () => {
+    const playlist = makePlaylist(2, { title: 'Challenge Playlist' });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, playlist }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    window.history.replaceState(
+      null,
+      '',
+      '/?playlist=https%3A%2F%2Fopen.spotify.com%2Fplaylist%2Fpl-test#share=corrupt!!!',
+    );
+
+    render(<MusicTierlistApp />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Challenge Playlist')).toBeInTheDocument();
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/playlist',
+      expect.objectContaining({
+        method: 'POST',
+      }),
+    );
+    expect(screen.getByLabelText('Higher-Lower Comparison Arena')).toBeInTheDocument();
+  });
+
+  it('surfaces friendly urlTooLong notice on huge playlists and hides Challenge Link on manual playlists', () => {
+    const hugePlaylist = makePlaylist(300, {
+      source: 'manual',
+      sourceUrl: '',
+      tracks: Array.from({ length: 300 }, (_, i) =>
+        makeTrack(i, {
+          source: 'manual',
+          title: `Very Long Track Title Number ${i} With Extra Words`,
+          artist: `Some Long Artist Name ${i}`,
+        }),
+      ),
+    });
+
+    render(
+      <RankedListView
+        playlist={hugePlaylist}
+        rankedTracks={hugePlaylist.tracks}
+        onRankAnother={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.queryByRole('button', { name: 'Copy Challenge Link' }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy Shareable Link' }));
+    expect(screen.getByRole('status')).toHaveTextContent(/too large/i);
+  });
+});
