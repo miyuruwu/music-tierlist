@@ -5,6 +5,8 @@ import {
   createRankingSession,
   finishSessionEarly,
   getRankedTracks,
+  removeMatchupTrack,
+  removeRankedTrack,
   resumeEarlySession,
   submitComparison,
   undoLastComparison,
@@ -23,7 +25,10 @@ import {
   type TrackMetaPatch,
 } from '@/components/HigherLowerArena';
 import { IconDisc } from '@/components/Icons';
-import { PlaylistInput } from '@/components/PlaylistInput';
+import {
+  PlaylistInput,
+  type PlaylistLoadMeta,
+} from '@/components/PlaylistInput';
 import { RankedListView } from '@/components/RankedListView';
 
 type AppState =
@@ -34,8 +39,8 @@ type AppState =
       notice?: string | null;
       savedSession?: RankingSession | null;
     }
-  | { kind: 'ranking'; session: RankingSession }
-  | { kind: 'completed'; session: RankingSession }
+  | { kind: 'ranking'; session: RankingSession; notice?: string | null }
+  | { kind: 'completed'; session: RankingSession; notice?: string | null }
   | {
       kind: 'shared';
       shared: SharedRankingPayload;
@@ -219,16 +224,22 @@ export function MusicTierlistApp() {
   }, [flushDebouncedSave]);
 
   const handlePlaylistLoaded = useCallback(
-    (playlist: Playlist) => {
+    (playlist: Playlist, meta?: PlaylistLoadMeta) => {
       flushDebouncedSave();
       const session = createRankingSession(playlist);
       saveRankingSession(session);
       clearBrowserUrlParams();
 
+      const removed = meta?.duplicatesRemoved ?? 0;
+      const notice =
+        removed > 0
+          ? `Removed ${removed} exact duplicate ${removed === 1 ? 'song' : 'songs'} automatically on load.`
+          : null;
+
       setState(
         session.status === 'completed'
-          ? { kind: 'completed', session }
-          : { kind: 'ranking', session },
+          ? { kind: 'completed', session, notice }
+          : { kind: 'ranking', session, notice },
       );
     },
     [flushDebouncedSave],
@@ -252,6 +263,47 @@ export function MusicTierlistApp() {
     },
     [],
   );
+
+  const handleRemoveMatchupTrack = useCallback((side: ChoiceSide) => {
+    setState((prev) => {
+      if (prev.kind !== 'ranking') return prev;
+      const next = removeMatchupTrack(prev.session, side);
+      if (next === prev.session) return prev;
+      if (pendingSaveTimerRef.current) {
+        clearTimeout(pendingSaveTimerRef.current);
+        pendingSaveTimerRef.current = null;
+        latestEnrichedSessionRef.current = null;
+      }
+      saveRankingSession(next);
+      if (next.status === 'completed') {
+        const removedTitle =
+          next.history[next.history.length - 1]?.removedTrack?.track.title;
+        return {
+          kind: 'completed',
+          session: next,
+          notice: removedTitle
+            ? `Removed "${removedTitle}" as duplicate.`
+            : null,
+        };
+      }
+      return { kind: 'ranking', session: next };
+    });
+  }, []);
+
+  const handleRemoveRankedTrack = useCallback((trackId: string) => {
+    setState((prev) => {
+      if (prev.kind !== 'completed') return prev;
+      const next = removeRankedTrack(prev.session, trackId);
+      if (next === prev.session) return prev;
+      if (pendingSaveTimerRef.current) {
+        clearTimeout(pendingSaveTimerRef.current);
+        pendingSaveTimerRef.current = null;
+        latestEnrichedSessionRef.current = null;
+      }
+      saveRankingSession(next);
+      return { kind: 'completed', session: next };
+    });
+  }, []);
 
   const handleUndo = useCallback(() => {
     setState((prev) => {
@@ -458,10 +510,12 @@ export function MusicTierlistApp() {
             <HigherLowerArena
               session={state.session}
               onCompare={handleCompare}
+              onRemoveTrack={handleRemoveMatchupTrack}
               onUndo={handleUndo}
               onReset={handleRankAnother}
               onFinishEarly={handleFinishEarly}
               onTrackEnriched={handleTrackEnriched}
+              initialNotice={state.notice}
             />
           </div>
         )}
@@ -479,8 +533,10 @@ export function MusicTierlistApp() {
               }
               canUndo={state.session.history.length > 0}
               onUndo={handleUndo}
+              onRemoveTrack={handleRemoveRankedTrack}
               onRankAnother={handleRankAnother}
               onTrackEnriched={handleTrackEnriched}
+              initialNotice={state.notice}
             />
           </div>
         )}

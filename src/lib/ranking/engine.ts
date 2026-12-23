@@ -2,6 +2,14 @@ import type { Playlist, Track } from '@/lib/types';
 
 export type ChoiceSide = 'challenger' | 'incumbent';
 
+export interface RemovedTrackDelta {
+  track: Track;
+  playlistIndex: number;
+  rankedIndex: number | null;
+  prevStatus: RankingSession['status'];
+  prevEndedEarly?: boolean;
+}
+
 export interface UndoDelta {
   /** Index in rankedIds where the challenger was inserted if this comparison completed an insertion; otherwise null. */
   insertedAtIndex: number | null;
@@ -9,6 +17,8 @@ export interface UndoDelta {
   prevLow: number;
   prevHigh: number;
   prevComparisonsCompleted: number;
+  /** Present when this step removed a track (e.g. duplicate removal). */
+  removedTrack?: RemovedTrackDelta;
 }
 
 export interface RankingSession {
@@ -211,7 +221,8 @@ export function submitComparison(
 }
 
 /**
- * Reverts the most recent comparison decision, including from a completed session back to in-progress.
+ * Reverts the most recent comparison or track removal decision,
+ * including from a completed session back to its previous state.
  */
 export function undoLastComparison(session: RankingSession): RankingSession {
   if (session.history.length === 0) {
@@ -224,21 +235,307 @@ export function undoLastComparison(session: RankingSession): RankingSession {
   let newRankedIds = session.rankedIds;
   if (delta.insertedAtIndex !== null) {
     newRankedIds = [
-      ...session.rankedIds.slice(0, delta.insertedAtIndex),
-      ...session.rankedIds.slice(delta.insertedAtIndex + 1),
+      ...newRankedIds.slice(0, delta.insertedAtIndex),
+      ...newRankedIds.slice(delta.insertedAtIndex + 1),
     ];
+  }
+
+  let newTracks = session.playlist.tracks;
+  let restoredStatus: RankingSession['status'] = 'in_progress';
+  let restoredEndedEarly = false;
+
+  if (delta.removedTrack) {
+    const { track, playlistIndex, rankedIndex, prevStatus, prevEndedEarly } =
+      delta.removedTrack;
+    const clampedPlaylistIndex = Math.max(
+      0,
+      Math.min(playlistIndex, newTracks.length),
+    );
+    newTracks = [
+      ...newTracks.slice(0, clampedPlaylistIndex),
+      track,
+      ...newTracks.slice(clampedPlaylistIndex),
+    ];
+
+    if (rankedIndex !== null) {
+      const clampedRankedIndex = Math.max(
+        0,
+        Math.min(rankedIndex, newRankedIds.length),
+      );
+      newRankedIds = [
+        ...newRankedIds.slice(0, clampedRankedIndex),
+        track.id,
+        ...newRankedIds.slice(clampedRankedIndex),
+      ];
+    }
+
+    restoredStatus = prevStatus;
+    restoredEndedEarly = Boolean(prevEndedEarly);
   }
 
   return {
     ...session,
+    playlist:
+      newTracks === session.playlist.tracks
+        ? session.playlist
+        : {
+            ...session.playlist,
+            tracks: newTracks,
+          },
     rankedIds: newRankedIds,
     nextIndex: delta.prevNextIndex,
     low: delta.prevLow,
     high: delta.prevHigh,
     comparisonsCompleted: delta.prevComparisonsCompleted,
-    status: 'in_progress',
-    endedEarly: false,
+    status: restoredStatus,
+    endedEarly: restoredEndedEarly,
     history: newHistory,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Removes either the active challenger or incumbent track from an in-progress
+ * ranking session (for example, when the user spots a duplicate song).
+ * The removal is fully reversible via `undoLastComparison`.
+ */
+export function removeMatchupTrack(
+  session: RankingSession,
+  side: ChoiceSide,
+): RankingSession {
+  if (session.status === 'completed') {
+    return session;
+  }
+
+  const totalTracks = session.playlist.tracks.length;
+  if (session.nextIndex >= totalTracks || totalTracks <= 1) {
+    return session;
+  }
+
+  if (side === 'challenger') {
+    const challenger = session.playlist.tracks[session.nextIndex];
+    if (!challenger) return session;
+
+    const newTracks = [
+      ...session.playlist.tracks.slice(0, session.nextIndex),
+      ...session.playlist.tracks.slice(session.nextIndex + 1),
+    ];
+
+    const newNextIndex = session.nextIndex;
+    const isCompleted = newNextIndex >= newTracks.length;
+
+    const delta: UndoDelta = {
+      insertedAtIndex: null,
+      prevNextIndex: session.nextIndex,
+      prevLow: session.low,
+      prevHigh: session.high,
+      prevComparisonsCompleted: session.comparisonsCompleted,
+      removedTrack: {
+        track: challenger,
+        playlistIndex: session.nextIndex,
+        rankedIndex: null,
+        prevStatus: session.status,
+        prevEndedEarly: session.endedEarly,
+      },
+    };
+
+    return {
+      ...session,
+      playlist: {
+        ...session.playlist,
+        tracks: newTracks,
+      },
+      nextIndex: newNextIndex,
+      low: 0,
+      high: isCompleted ? 0 : session.rankedIds.length,
+      status: isCompleted ? 'completed' : 'in_progress',
+      endedEarly: false,
+      history: [...session.history, delta],
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  // side === 'incumbent'
+  const mid = Math.floor((session.low + session.high) / 2);
+  const incumbentId = session.rankedIds[mid];
+  if (!incumbentId) return session;
+
+  const playlistIndex = session.playlist.tracks.findIndex(
+    (t) => t.id === incumbentId,
+  );
+  if (playlistIndex === -1) return session;
+
+  const incumbent = session.playlist.tracks[playlistIndex];
+  const challenger = session.playlist.tracks[session.nextIndex];
+  if (!challenger) return session;
+
+  const newTracks = [
+    ...session.playlist.tracks.slice(0, playlistIndex),
+    ...session.playlist.tracks.slice(playlistIndex + 1),
+  ];
+  const shiftedNextIndex =
+    playlistIndex < session.nextIndex
+      ? session.nextIndex - 1
+      : session.nextIndex;
+
+  const baseRankedIds = [
+    ...session.rankedIds.slice(0, mid),
+    ...session.rankedIds.slice(mid + 1),
+  ];
+
+  const nextLow = session.low;
+  const nextHigh = session.high - 1;
+
+  let newRankedIds = baseRankedIds;
+  let insertedAtIndex: number | null = null;
+  let newNextIndex = shiftedNextIndex;
+  let newLow = nextLow;
+  let newHigh = nextHigh;
+  let newStatus: RankingSession['status'] = 'in_progress';
+
+  if (baseRankedIds.length === 0 || nextLow >= nextHigh) {
+    const insertIdx = baseRankedIds.length === 0 ? 0 : nextLow;
+    newRankedIds = [
+      ...baseRankedIds.slice(0, insertIdx),
+      challenger.id,
+      ...baseRankedIds.slice(insertIdx),
+    ];
+    insertedAtIndex = insertIdx;
+    newNextIndex = shiftedNextIndex + 1;
+
+    if (newNextIndex >= newTracks.length) {
+      newStatus = 'completed';
+      newLow = 0;
+      newHigh = 0;
+    } else {
+      newLow = 0;
+      newHigh = newRankedIds.length;
+    }
+  }
+
+  const delta: UndoDelta = {
+    insertedAtIndex,
+    prevNextIndex: session.nextIndex,
+    prevLow: session.low,
+    prevHigh: session.high,
+    prevComparisonsCompleted: session.comparisonsCompleted,
+    removedTrack: {
+      track: incumbent,
+      playlistIndex,
+      rankedIndex: mid,
+      prevStatus: session.status,
+      prevEndedEarly: session.endedEarly,
+    },
+  };
+
+  return {
+    ...session,
+    playlist: {
+      ...session.playlist,
+      tracks: newTracks,
+    },
+    rankedIds: newRankedIds,
+    nextIndex: newNextIndex,
+    low: newLow,
+    high: newHigh,
+    status: newStatus,
+    endedEarly: false,
+    history: [...session.history, delta],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Removes an already-ranked track from a completed (or ended-early) session
+ * while preserving the remaining order and supporting undo.
+ * No-op if only one ranked track remains or the track ID is not found.
+ */
+export function removeRankedTrack(
+  session: RankingSession,
+  trackId: string,
+): RankingSession {
+  if (session.status !== 'completed' || session.rankedIds.length <= 1) {
+    return session;
+  }
+
+  const rankedIndex = session.rankedIds.indexOf(trackId);
+  if (rankedIndex === -1) {
+    return session;
+  }
+
+  const playlistIndex = session.playlist.tracks.findIndex(
+    (t) => t.id === trackId,
+  );
+  if (playlistIndex === -1) {
+    return session;
+  }
+
+  const track = session.playlist.tracks[playlistIndex];
+  const newTracks = [
+    ...session.playlist.tracks.slice(0, playlistIndex),
+    ...session.playlist.tracks.slice(playlistIndex + 1),
+  ];
+  const newRankedIds = [
+    ...session.rankedIds.slice(0, rankedIndex),
+    ...session.rankedIds.slice(rankedIndex + 1),
+  ];
+
+  const newNextIndex =
+    playlistIndex < session.nextIndex
+      ? session.nextIndex - 1
+      : session.nextIndex;
+
+  let newLow = session.low;
+  let newHigh = session.high;
+  let newEndedEarly = Boolean(session.endedEarly);
+
+  if (newEndedEarly) {
+    if (newNextIndex >= newTracks.length) {
+      newEndedEarly = false;
+      newLow = 0;
+      newHigh = 0;
+    } else {
+      if (rankedIndex < newLow) {
+        newLow -= 1;
+        newHigh -= 1;
+      } else if (rankedIndex < newHigh) {
+        newHigh -= 1;
+      }
+      if (newLow < 0 || newLow >= newHigh || newHigh > newRankedIds.length) {
+        newLow = 0;
+        newHigh = newRankedIds.length;
+      }
+    }
+  }
+
+  const delta: UndoDelta = {
+    insertedAtIndex: null,
+    prevNextIndex: session.nextIndex,
+    prevLow: session.low,
+    prevHigh: session.high,
+    prevComparisonsCompleted: session.comparisonsCompleted,
+    removedTrack: {
+      track,
+      playlistIndex,
+      rankedIndex,
+      prevStatus: session.status,
+      prevEndedEarly: session.endedEarly,
+    },
+  };
+
+  return {
+    ...session,
+    playlist: {
+      ...session.playlist,
+      tracks: newTracks,
+    },
+    rankedIds: newRankedIds,
+    nextIndex: newNextIndex,
+    low: newLow,
+    high: newHigh,
+    status: 'completed',
+    endedEarly: newEndedEarly,
+    history: [...session.history, delta],
     updatedAt: new Date().toISOString(),
   };
 }

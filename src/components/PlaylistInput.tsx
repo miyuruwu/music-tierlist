@@ -6,6 +6,10 @@ import {
   isSpotifyPlaylistExportFilename,
   parseSpotifyAccountZip,
 } from '@/lib/import/spotifyZip';
+import {
+  countDuplicateTracks,
+  deduplicatePlaylist,
+} from '@/lib/playlist/dedupe';
 import type {
   Playlist,
   PlaylistApiResponse,
@@ -13,8 +17,12 @@ import type {
 } from '@/lib/types';
 import { IconFolder, IconUpload } from '@/components/Icons';
 
+export interface PlaylistLoadMeta {
+  duplicatesRemoved?: number;
+}
+
 export interface PlaylistInputProps {
-  onPlaylistLoaded: (playlist: Playlist) => void;
+  onPlaylistLoaded: (playlist: Playlist, meta?: PlaylistLoadMeta) => void;
   initialUrl?: string;
   autoLoadInitialUrl?: boolean;
   initialNotice?: string | null;
@@ -77,6 +85,25 @@ export function PlaylistInput({
     null,
   );
   const [isParsingFile, setIsParsingFile] = useState(false);
+  const [autoDedupe, setAutoDedupe] = useState(true);
+
+  const autoDedupeRef = useRef(autoDedupe);
+  useEffect(() => {
+    autoDedupeRef.current = autoDedupe;
+  }, [autoDedupe]);
+
+  const deliverPlaylist = useCallback(
+    (playlist: Playlist) => {
+      if (autoDedupeRef.current) {
+        const { playlist: deduped, removedCount } =
+          deduplicatePlaylist(playlist);
+        onPlaylistLoaded(deduped, { duplicatesRemoved: removedCount });
+        return;
+      }
+      onPlaylistLoaded(playlist, { duplicatesRemoved: 0 });
+    },
+    [onPlaylistLoaded],
+  );
 
   const autoLoadedUrlRef = useRef<string | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -142,7 +169,7 @@ export function PlaylistInput({
           return;
         }
 
-        onPlaylistLoaded(data.playlist);
+        deliverPlaylist(data.playlist);
       } catch (err) {
         if (signal?.aborted) return;
         const details = err instanceof Error ? err.message : undefined;
@@ -158,7 +185,7 @@ export function PlaylistInput({
         }
       }
     },
-    [onPlaylistLoaded],
+    [deliverPlaylist],
   );
 
   useEffect(() => {
@@ -221,7 +248,7 @@ export function PlaylistInput({
       return;
     }
 
-    onPlaylistLoaded(result.playlists[0]);
+    deliverPlaylist(result.playlists[0]);
   };
 
   const handleImportedFiles = async (fileList: FileList | null) => {
@@ -382,7 +409,7 @@ export function PlaylistInput({
       importedPlaylists && importedPlaylists.length === 1 && customTitle
         ? { ...playlist, title: customTitle }
         : playlist;
-    onPlaylistLoaded(finalPlaylist);
+    deliverPlaylist(finalPlaylist);
   };
 
   const showManualFallbackHint =
@@ -711,35 +738,41 @@ export function PlaylistInput({
                       </button>
                     </div>
                     <ul className="max-h-72 divide-y divide-[var(--border-hairline)] overflow-y-auto pr-1">
-                      {importedPlaylists.map((pl, idx) => (
-                        <li
-                          key={pl.id}
-                          className="flex items-center justify-between gap-3 py-3 first:pt-1 last:pb-1"
-                        >
-                          <div className="flex min-w-0 flex-1 items-baseline gap-3">
-                            <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
-                              {formatCatalogIndex(idx)}
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate text-sm font-medium text-[var(--text-primary)]">
-                                {pl.title}
-                              </p>
-                              <p className="truncate text-xs tabular-nums text-[var(--text-muted)]">
-                                {pl.tracks.length}{' '}
-                                {pl.tracks.length === 1 ? 'track' : 'tracks'}
-                                {pl.description ? ` · ${pl.description}` : ''}
-                              </p>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleSelectImportedPlaylist(pl)}
-                            className="h-8 shrink-0 rounded-lg bg-[var(--text-primary)] px-3 text-xs font-medium text-[var(--bg-recessed)] transition-[background-color,transform] duration-150 hover:bg-[#e4ddd0] active:scale-[0.98]"
+                      {importedPlaylists.map((pl, idx) => {
+                        const duplicateCount = countDuplicateTracks(pl.tracks);
+                        return (
+                          <li
+                            key={pl.id}
+                            className="flex items-center justify-between gap-3 py-3 first:pt-1 last:pb-1"
                           >
-                            Rank Playlist
-                          </button>
-                        </li>
-                      ))}
+                            <div className="flex min-w-0 flex-1 items-baseline gap-3">
+                              <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                                {formatCatalogIndex(idx)}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-sm font-medium text-[var(--text-primary)]">
+                                  {pl.title}
+                                </p>
+                                <p className="truncate text-xs tabular-nums text-[var(--text-muted)]">
+                                  {pl.tracks.length}{' '}
+                                  {pl.tracks.length === 1 ? 'track' : 'tracks'}
+                                  {duplicateCount > 0
+                                    ? ` · ${duplicateCount} ${duplicateCount === 1 ? 'duplicate' : 'duplicates'}`
+                                    : ''}
+                                  {pl.description ? ` · ${pl.description}` : ''}
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectImportedPlaylist(pl)}
+                              className="h-8 shrink-0 rounded-lg bg-[var(--text-primary)] px-3 text-xs font-medium text-[var(--bg-recessed)] transition-[background-color,transform] duration-150 hover:bg-[#e4ddd0] active:scale-[0.98]"
+                            >
+                              Rank Playlist
+                            </button>
+                          </li>
+                        );
+                      })}
                     </ul>
                   </div>
                 ) : (
@@ -777,6 +810,22 @@ export function PlaylistInput({
               )}
             </form>
           )}
+
+          <label
+            htmlFor="auto-dedupe-checkbox"
+            className="mt-4 flex cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-recessed)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)] transition-[border-color,color] duration-150 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          >
+            <input
+              id="auto-dedupe-checkbox"
+              type="checkbox"
+              checked={autoDedupe}
+              onChange={(e) => setAutoDedupe(e.target.checked)}
+              className="h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent)]"
+            />
+            <span>
+              Remove exact duplicate songs automatically on load
+            </span>
+          </label>
 
           {error && (
             <div

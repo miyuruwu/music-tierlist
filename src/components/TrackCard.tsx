@@ -8,6 +8,7 @@ import {
   IconPause,
   IconPlay,
   IconRadio,
+  IconX,
 } from '@/components/Icons';
 import { TruncatedHover } from '@/components/TruncatedHover';
 
@@ -17,6 +18,8 @@ export interface TrackCardProps {
   variant?: 'challenger' | 'incumbent';
   shortcutHint?: string;
   onPickHigher: () => void;
+  onRemoveDuplicate?: () => void;
+  possibleDuplicateOf?: string | null;
   disabled?: boolean;
   isPlaying: boolean;
   onTogglePlay: (trackId: string) => void;
@@ -53,6 +56,8 @@ export function TrackCard({
   variant = 'challenger',
   shortcutHint,
   onPickHigher,
+  onRemoveDuplicate,
+  possibleDuplicateOf = null,
   disabled = false,
   isPlaying,
   onTogglePlay,
@@ -126,7 +131,7 @@ export function TrackCard({
       <div>
         {/* Deck Header Metadata */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span
               aria-hidden="true"
               className={`h-2 w-2 rounded-full ${
@@ -138,6 +143,14 @@ export function TrackCard({
             <span className="text-xs font-medium text-[var(--text-secondary)]">
               {roleLabel}
             </span>
+            {possibleDuplicateOf && (
+              <span
+                title={`Possible duplicate of "${possibleDuplicateOf}"`}
+                className="rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
+              >
+                Possible duplicate
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-3 font-mono text-xs tabular-nums text-[var(--text-muted)]">
             <span className="capitalize">{track.source}</span>
@@ -284,8 +297,8 @@ export function TrackCard({
         </div>
       </div>
 
-      {/* Primary Action */}
-      <div className="mt-5">
+      {/* Primary & Duplicate Removal Actions */}
+      <div className="mt-5 space-y-2">
         <button
           type="button"
           onClick={onPickHigher}
@@ -296,6 +309,19 @@ export function TrackCard({
           <span>Pick Higher</span>
           {shortcutHint && <kbd className="keycap-on-light">{shortcutHint}</kbd>}
         </button>
+
+        {onRemoveDuplicate && (
+          <button
+            type="button"
+            onClick={onRemoveDuplicate}
+            disabled={disabled}
+            aria-label={`Remove ${track.title} as duplicate`}
+            className="inline-flex min-h-10 sm:min-h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-transparent px-3 text-xs font-medium text-[var(--text-muted)] transition-[background-color,border-color,color] duration-150 hover:border-[var(--semantic-negative-border)] hover:bg-[var(--semantic-negative-bg)] hover:text-[#f2c6c3] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <IconX className="h-3.5 w-3.5 shrink-0" />
+            <span>Remove duplicate</span>
+          </button>
+        )}
       </div>
     </article>
   );

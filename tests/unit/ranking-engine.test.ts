@@ -5,6 +5,8 @@ import {
   getCurrentMatchup,
   getRankedTracks,
   getRankingProgress,
+  removeMatchupTrack,
+  removeRankedTrack,
   resumeEarlySession,
   submitComparison,
   undoLastComparison,
@@ -244,5 +246,141 @@ describe('ranking engine', () => {
     expect(resumed.endedEarly).toBe(false);
     expect(getCurrentMatchup(resumed)?.challenger.id).toBe('track:2');
     expect(resumed.comparisonsCompleted).toBe(1);
+  });
+
+  it('removes challenger during comparison and restores cleanly on undo', () => {
+    const playlist = makePlaylist(4);
+    const s0 = createRankingSession(playlist);
+    // Matchup: track:1 (challenger) vs track:0 (incumbent)
+    const afterRemove = removeMatchupTrack(s0, 'challenger');
+
+    expect(afterRemove.playlist.tracks.map((t) => t.id)).toEqual([
+      'track:0',
+      'track:2',
+      'track:3',
+    ]);
+    expect(afterRemove.status).toBe('in_progress');
+    expect(getCurrentMatchup(afterRemove)?.challenger.id).toBe('track:2');
+    expect(getCurrentMatchup(afterRemove)?.incumbent.id).toBe('track:0');
+
+    // Undo restores track:1 at exact matchup
+    const undone = undoLastComparison(afterRemove);
+    expect(undone.playlist.tracks.map((t) => t.id)).toEqual([
+      'track:0',
+      'track:1',
+      'track:2',
+      'track:3',
+    ]);
+    expect(getCurrentMatchup(undone)?.challenger.id).toBe('track:1');
+    expect(getCurrentMatchup(undone)?.incumbent.id).toBe('track:0');
+  });
+
+  it('completes session when removing the final challenger and restores on undo', () => {
+    const playlist = makePlaylist(2);
+    const s0 = createRankingSession(playlist);
+    const afterRemove = removeMatchupTrack(s0, 'challenger');
+
+    expect(afterRemove.status).toBe('completed');
+    expect(getRankedTracks(afterRemove).map((t) => t.id)).toEqual(['track:0']);
+
+    const undone = undoLastComparison(afterRemove);
+    expect(undone.status).toBe('in_progress');
+    expect(getCurrentMatchup(undone)?.challenger.id).toBe('track:1');
+  });
+
+  it('removes incumbent when it is the only placed track and restores on undo', () => {
+    const playlist = makePlaylist(3);
+    const s0 = createRankingSession(playlist);
+    // rankedIds = [track:0], challenger = track:1 -> remove incumbent track:0
+    const afterRemove = removeMatchupTrack(s0, 'incumbent');
+
+    expect(afterRemove.status).toBe('in_progress');
+    expect(afterRemove.rankedIds).toEqual(['track:1']);
+    expect(getCurrentMatchup(afterRemove)?.challenger.id).toBe('track:2');
+    expect(getCurrentMatchup(afterRemove)?.incumbent.id).toBe('track:1');
+
+    const undone = undoLastComparison(afterRemove);
+    expect(undone.rankedIds).toEqual(['track:0']);
+    expect(undone.playlist.tracks.map((t) => t.id)).toEqual([
+      'track:0',
+      'track:1',
+      'track:2',
+    ]);
+    expect(getCurrentMatchup(undone)?.challenger.id).toBe('track:1');
+    expect(getCurrentMatchup(undone)?.incumbent.id).toBe('track:0');
+  });
+
+  it('removes incumbent mid-binary-search (both shrinking range and converging) with exact undo', () => {
+    const playlist = makePlaylist(5);
+    let s = createRankingSession(playlist);
+    // Place track:1 above track:0 -> ranked [1, 0]
+    s = submitComparison(s, 'challenger');
+    // Place track:2 below track:1 and below track:0 -> ranked [1, 0, 2]
+    s = submitComparison(s, 'incumbent'); // vs track:0 (mid=1) -> low=2, high=2 -> [1, 0, 2]
+    expect(s.rankedIds).toEqual(['track:1', 'track:0', 'track:2']);
+    expect(getCurrentMatchup(s)?.challenger.id).toBe('track:3');
+    expect(getCurrentMatchup(s)?.incumbent.id).toBe('track:0'); // low=0, high=3, mid=1
+
+    // Remove incumbent track:0 while high - low >= 2 -> range shrinks to [0, 2)
+    const afterMidRemove = removeMatchupTrack(s, 'incumbent');
+    expect(afterMidRemove.rankedIds).toEqual(['track:1', 'track:2']);
+    expect(afterMidRemove.low).toBe(0);
+    expect(afterMidRemove.high).toBe(2);
+    expect(getCurrentMatchup(afterMidRemove)?.challenger.id).toBe('track:3');
+
+    // Undo restores exact mid-search state
+    const restoredMid = undoLastComparison(afterMidRemove);
+    expect(restoredMid.rankedIds).toEqual(['track:1', 'track:0', 'track:2']);
+    expect(restoredMid.low).toBe(0);
+    expect(restoredMid.high).toBe(3);
+    expect(getCurrentMatchup(restoredMid)?.incumbent.id).toBe('track:0');
+
+    // Now test convergence: narrow track:3 to [0, 1) against track:1, then remove incumbent track:1
+    const narrowed = submitComparison(s, 'challenger'); // low=0, high=1, incumbent = track:1
+    expect(narrowed.low).toBe(0);
+    expect(narrowed.high).toBe(1);
+    const converged = removeMatchupTrack(narrowed, 'incumbent');
+    expect(converged.rankedIds).toEqual(['track:3', 'track:0', 'track:2']);
+    expect(getCurrentMatchup(converged)?.challenger.id).toBe('track:4');
+
+    const restoredNarrow = undoLastComparison(converged);
+    expect(restoredNarrow.rankedIds).toEqual(['track:1', 'track:0', 'track:2']);
+    expect(restoredNarrow.low).toBe(0);
+    expect(restoredNarrow.high).toBe(1);
+    expect(getCurrentMatchup(restoredNarrow)?.challenger.id).toBe('track:3');
+    expect(getCurrentMatchup(restoredNarrow)?.incumbent.id).toBe('track:1');
+  });
+
+  it('removes a track from completed and ended-early lists and restores on undo', () => {
+    const playlist = makePlaylist(4);
+    let s = createRankingSession(playlist);
+    s = submitComparison(s, 'challenger'); // ranked: [track:1, track:0], nextIndex: 2
+
+    // Ended-early partial session
+    const partial = finishSessionEarly(s);
+    const partialAfterRemove = removeRankedTrack(partial, 'track:1');
+    expect(getRankedTracks(partialAfterRemove).map((t) => t.id)).toEqual([
+      'track:0',
+    ]);
+    expect(partialAfterRemove.endedEarly).toBe(true);
+    // Resuming after removing from partial still yields a valid matchup
+    const resumed = resumeEarlySession(partialAfterRemove);
+    expect(resumed.status).toBe('in_progress');
+    expect(getCurrentMatchup(resumed)?.challenger.id).toBe('track:2');
+    expect(getCurrentMatchup(resumed)?.incumbent.id).toBe('track:0');
+
+    // Undo restores partial session cleanly
+    const partialUndone = undoLastComparison(partialAfterRemove);
+    expect(partialUndone.status).toBe('completed');
+    expect(partialUndone.endedEarly).toBe(true);
+    expect(getRankedTracks(partialUndone).map((t) => t.id)).toEqual([
+      'track:1',
+      'track:0',
+    ]);
+
+    // Cannot remove the last remaining ranked track
+    expect(removeRankedTrack(partialAfterRemove, 'track:0')).toBe(
+      partialAfterRemove,
+    );
   });
 });

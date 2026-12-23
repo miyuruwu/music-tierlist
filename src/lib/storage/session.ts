@@ -55,6 +55,18 @@ function isValidPlaylist(value: unknown): value is Playlist {
   return true;
 }
 
+function isValidRemovedTrackDelta(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (
+    isValidTrack(value.track) &&
+    isNonNegativeInt(value.playlistIndex) &&
+    (value.rankedIndex === null || isNonNegativeInt(value.rankedIndex)) &&
+    (value.prevStatus === 'in_progress' || value.prevStatus === 'completed') &&
+    (value.prevEndedEarly === undefined ||
+      typeof value.prevEndedEarly === 'boolean')
+  );
+}
+
 function isValidUndoDelta(value: unknown): value is UndoDelta {
   if (!isRecord(value)) return false;
   return (
@@ -62,7 +74,9 @@ function isValidUndoDelta(value: unknown): value is UndoDelta {
     isNonNegativeInt(value.prevNextIndex) &&
     isNonNegativeInt(value.prevLow) &&
     isNonNegativeInt(value.prevHigh) &&
-    isNonNegativeInt(value.prevComparisonsCompleted)
+    isNonNegativeInt(value.prevComparisonsCompleted) &&
+    (value.removedTrack === undefined ||
+      isValidRemovedTrackDelta(value.removedTrack))
   );
 }
 

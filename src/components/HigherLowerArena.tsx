@@ -8,8 +8,10 @@ import {
   getSpotifyLookupTarget,
   type TrackMetaPatch,
 } from '@/lib/client/trackMetaClient';
+import { findPossibleDuplicate } from '@/lib/playlist/dedupe';
 import {
   getCurrentMatchup,
+  getRankedTracks,
   getRankingProgress,
   type ChoiceSide,
   type RankingSession,
@@ -23,10 +25,12 @@ export { clearClientTrackMetaCache, type TrackMetaPatch };
 export interface HigherLowerArenaProps {
   session: RankingSession;
   onCompare: (winner: ChoiceSide) => void;
+  onRemoveTrack?: (side: ChoiceSide) => void;
   onUndo: () => void;
   onReset: () => void;
   onFinishEarly?: () => void;
   onTrackEnriched?: (trackId: string, patch: TrackMetaPatch) => void;
+  initialNotice?: string | null;
 }
 
 type ConfirmAction = 'finish_early' | 'switch_playlist' | null;
@@ -54,10 +58,12 @@ function mergeTrackMeta(track: Track, patch: TrackMetaPatch | undefined): Track 
 export function HigherLowerArena({
   session,
   onCompare,
+  onRemoveTrack,
   onUndo,
   onReset,
   onFinishEarly,
   onTrackEnriched,
+  initialNotice = null,
 }: HigherLowerArenaProps) {
   const matchup = getCurrentMatchup(session);
   const progress = getRankingProgress(session);
@@ -183,6 +189,7 @@ export function HigherLowerArena({
     matchupKey: string;
   } | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
+  const [removalNotice, setRemovalNotice] = useState<string | null>(null);
 
   const activeAudioTrackId =
     activeAudio && activeAudio.matchupKey === matchupKey
@@ -195,15 +202,28 @@ export function HigherLowerArena({
     (winner: ChoiceSide) => {
       setActiveAudio(null);
       setConfirmAction(null);
+      setRemovalNotice(null);
       onCompare(winner);
     },
     [onCompare],
+  );
+
+  const handleRemoveTrack = useCallback(
+    (side: ChoiceSide, title: string) => {
+      if (!onRemoveTrack) return;
+      setActiveAudio(null);
+      setConfirmAction(null);
+      setRemovalNotice(`Removed "${title}" as duplicate.`);
+      onRemoveTrack(side);
+    },
+    [onRemoveTrack],
   );
 
   const handleUndo = useCallback(() => {
     if (!canUndo) return;
     setActiveAudio(null);
     setConfirmAction(null);
+    setRemovalNotice(null);
     onUndo();
   }, [canUndo, onUndo]);
 
@@ -315,6 +335,10 @@ export function HigherLowerArena({
       ? localMetaByTrackId[matchup.incumbent.id]
       : undefined,
   );
+
+  const placedTracks = getRankedTracks(session);
+  const challengerDuplicate = findPossibleDuplicate(challengerTrack, placedTracks);
+  const activeNotice = removalNotice ?? initialNotice;
 
   return (
     <section
@@ -473,6 +497,24 @@ export function HigherLowerArena({
             />
           </div>
         </div>
+
+        {activeNotice && (
+          <div
+            role="status"
+            className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2.5 text-xs text-[var(--text-primary)]"
+          >
+            <span>{activeNotice}</span>
+            {removalNotice && canUndo && (
+              <button
+                type="button"
+                onClick={handleUndo}
+                className="min-h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 py-1 text-xs font-medium text-[var(--text-primary)] transition-[background-color] duration-150 hover:bg-[var(--bg-raised-hover)]"
+              >
+                Undo removal
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Quiet Prompt & Desktop Keyboard Legend */}
@@ -510,6 +552,12 @@ export function HigherLowerArena({
           variant="challenger"
           shortcutHint="1"
           onPickHigher={() => handleCompare('challenger')}
+          onRemoveDuplicate={
+            onRemoveTrack
+              ? () => handleRemoveTrack('challenger', challengerTrack.title)
+              : undefined
+          }
+          possibleDuplicateOf={challengerDuplicate?.title ?? null}
           isPlaying={activeAudioTrackId === challengerTrack.id}
           onTogglePlay={handleTogglePlay}
           onPlaybackEnded={handlePlaybackEnded}
@@ -529,6 +577,11 @@ export function HigherLowerArena({
           variant="incumbent"
           shortcutHint="2"
           onPickHigher={() => handleCompare('incumbent')}
+          onRemoveDuplicate={
+            onRemoveTrack
+              ? () => handleRemoveTrack('incumbent', incumbentTrack.title)
+              : undefined
+          }
           isPlaying={activeAudioTrackId === incumbentTrack.id}
           onTogglePlay={handleTogglePlay}
           onPlaybackEnded={handlePlaybackEnded}

@@ -1062,4 +1062,134 @@ describe('PlaylistInput, Session Persistence, and URL Precedence', () => {
     expect(footer).toHaveTextContent(/Runs locally in your browser/i);
     expect(footer).toHaveTextContent(/No account or database required/i);
   });
+
+  it('auto-removes exact duplicate songs on import when enabled and allows keeping them when unchecked', () => {
+    const onPlaylistLoaded = vi.fn();
+    render(<PlaylistInput onPlaylistLoaded={onPlaylistLoaded} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Manual / File Import' }));
+    const checkbox = screen.getByLabelText(
+      /Remove exact duplicate songs automatically on load/i,
+    ) as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+
+    const textarea = screen.getByLabelText(/Paste Track List/i);
+    fireEvent.change(textarea, {
+      target: {
+        value:
+          'Aimer - Brave Shine\naimer - brave shine\nLiSA - crossing field',
+      },
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: /Import Tracks & Start Ranking/i }),
+    );
+
+    expect(onPlaylistLoaded).toHaveBeenCalledTimes(1);
+    expect(onPlaylistLoaded.mock.calls[0][0].tracks).toHaveLength(2);
+    expect(onPlaylistLoaded.mock.calls[0][1]).toEqual({ duplicatesRemoved: 1 });
+
+    // Unchecking preserves duplicates
+    fireEvent.click(checkbox);
+    expect(checkbox.checked).toBe(false);
+    fireEvent.click(
+      screen.getByRole('button', { name: /Import Tracks & Start Ranking/i }),
+    );
+
+    expect(onPlaylistLoaded).toHaveBeenCalledTimes(2);
+    expect(onPlaylistLoaded.mock.calls[1][0].tracks).toHaveLength(3);
+    expect(onPlaylistLoaded.mock.calls[1][1]).toEqual({ duplicatesRemoved: 0 });
+  });
+
+  it('highlights possible duplicates in HigherLowerArena, removes them, and restores on undo', async () => {
+    const playlist = makePlaylist(3, {
+      title: 'Dup Check Mix',
+      tracks: [
+        makeTrack(0, { title: 'Brave Shine', artist: 'Aimer' }),
+        makeTrack(1, { title: 'Brave Shine (TV Size)', artist: 'Aimer' }),
+        makeTrack(2, { title: 'crossing field', artist: 'LiSA' }),
+      ],
+    });
+
+    saveRankingSession(createRankingSession(playlist));
+    render(<MusicTierlistApp />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('region', { name: 'Higher-Lower Comparison Arena' }),
+      ).toBeInTheDocument();
+    });
+
+    // Edition variant should show Possible duplicate hint on Challenger card
+    const challengerCard = screen.getByTestId('track-card-challenger');
+    expect(
+      within(challengerCard).getByText('Possible duplicate'),
+    ).toBeInTheDocument();
+
+    // Remove the duplicate Challenger
+    fireEvent.click(
+      within(challengerCard).getByRole('button', {
+        name: 'Remove Brave Shine (TV Size) as duplicate',
+      }),
+    );
+
+    // Next track (crossing field) should immediately take over, with undo notice
+    expect(
+      screen.getByText(/Removed "Brave Shine \(TV Size\)" as duplicate/i),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('track-card-challenger')).getByText(
+        'crossing field',
+      ),
+    ).toBeInTheDocument();
+
+    // Verify localStorage saved the removal delta cleanly
+    const reloaded = loadRankingSession();
+    expect(reloaded?.playlist.tracks).toHaveLength(2);
+    expect(reloaded?.history).toHaveLength(1);
+
+    // Undo restores Brave Shine (TV Size)
+    fireEvent.click(screen.getByRole('button', { name: 'Undo removal' }));
+    expect(
+      within(screen.getByTestId('track-card-challenger')).getByText(
+        'Brave Shine (TV Size)',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('allows removing duplicate tracks in RankedListView and undoing, while hiding remove in read-only mode', async () => {
+    const playlist = makePlaylist(2, {
+      title: 'Final Dup Mix',
+      tracks: [
+        makeTrack(0, { title: 'Track Alpha', artist: 'Artist A' }),
+        makeTrack(1, { title: 'Track Alpha (Remastered)', artist: 'Artist A' }),
+      ],
+    });
+
+    let session = createRankingSession(playlist);
+    session = submitComparison(session, 'incumbent');
+    saveRankingSession(session);
+
+    render(<MusicTierlistApp />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('region', { name: 'Final Ranked List' }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Remove Track Alpha (Remastered) as duplicate',
+      }),
+    );
+
+    expect(screen.getByText('Complete Ranking (1–1)')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Remove .* as duplicate/i }),
+    ).not.toBeInTheDocument();
+
+    // Undo restores the removed track
+    fireEvent.click(screen.getByRole('button', { name: 'Undo Last Choice' }));
+    expect(screen.getByText('Complete Ranking (1–2)')).toBeInTheDocument();
+  });
 });

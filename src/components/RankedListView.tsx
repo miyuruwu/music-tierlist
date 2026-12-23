@@ -23,6 +23,7 @@ import {
   IconExternalLink,
   IconLink,
   IconUndo,
+  IconX,
 } from '@/components/Icons';
 import { TruncatedHover } from '@/components/TruncatedHover';
 
@@ -36,10 +37,12 @@ export interface RankedListViewProps {
   onResumeRanking?: () => void;
   canUndo?: boolean;
   onUndo?: () => void;
+  onRemoveTrack?: (trackId: string) => void;
   onRankAnother: () => void;
   hasSavedSession?: boolean;
   onBackToSession?: () => void;
   onTrackEnriched?: (trackId: string, patch: TrackMetaPatch) => void;
+  initialNotice?: string | null;
 }
 
 const VIRTUALIZATION_THRESHOLD = 100;
@@ -136,15 +139,18 @@ export function RankedListView({
   onResumeRanking,
   canUndo = false,
   onUndo,
+  onRemoveTrack,
   onRankAnother,
   hasSavedSession = false,
   onBackToSession,
   onTrackEnriched,
+  initialNotice = null,
 }: RankedListViewProps) {
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'warning';
     message: string;
   } | null>(null);
+  const [removedInView, setRemovedInView] = useState(false);
   const [confirmingRankAnother, setConfirmingRankAnother] = useState(false);
   const [enrichedArtworkById, setEnrichedArtworkById] = useState<
     Record<string, string>
@@ -543,10 +549,14 @@ export function RankedListView({
               </button>
             )}
 
-            {!isReadOnly && !isPartial && canUndo && onUndo && (
+            {!isReadOnly && (!isPartial || removedInView) && canUndo && onUndo && (
               <button
                 type="button"
-                onClick={onUndo}
+                onClick={() => {
+                  setRemovedInView(false);
+                  setFeedback(null);
+                  onUndo();
+                }}
                 className="inline-flex min-h-11 sm:min-h-9 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 text-xs font-medium text-[var(--text-primary)] transition-[background-color] duration-150 hover:bg-[var(--bg-raised-hover)]"
               >
                 <IconUndo />
@@ -730,16 +740,16 @@ export function RankedListView({
             </div>
           </div>
 
-          {feedback && (
+          {(feedback || initialNotice) && (
             <div
               role="status"
               className={`mt-3 rounded-lg border px-3 py-2 text-xs ${
-                feedback.type === 'success'
+                feedback?.type === 'success'
                   ? 'border-[var(--semantic-positive-border)] bg-[var(--semantic-positive-bg)] text-[var(--text-primary)]'
                   : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
               }`}
             >
-              {feedback.message}
+              {feedback ? feedback.message : initialNotice}
             </div>
           )}
         </div>
@@ -936,18 +946,41 @@ export function RankedListView({
                     />
                   </div>
 
-                  {safeExternal && (
-                    <a
-                      href={safeExternal}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label={`Open ${track.title}`}
-                      className="inline-flex min-h-11 sm:min-h-8 shrink-0 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      <span>Open</span>
-                      <IconExternalLink />
-                    </a>
-                  )}
+                  <div className="flex shrink-0 items-center gap-2">
+                    {safeExternal && (
+                      <a
+                        href={safeExternal}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`Open ${track.title}`}
+                        className="inline-flex min-h-11 sm:min-h-8 shrink-0 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <span>Open</span>
+                        <IconExternalLink />
+                      </a>
+                    )}
+                    {!isReadOnly &&
+                      rankedTracks.length > 1 &&
+                      onRemoveTrack && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRemovedInView(true);
+                            setFeedback({
+                              type: 'success',
+                              message: `Removed "${track.title}" as duplicate.`,
+                            });
+                            onRemoveTrack(track.id);
+                          }}
+                          title="Remove duplicate"
+                          aria-label={`Remove ${track.title} as duplicate`}
+                          className="inline-flex min-h-11 sm:min-h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-transparent px-2.5 py-1.5 text-xs font-medium text-[var(--text-muted)] transition-[background-color,border-color,color] duration-150 hover:border-[var(--semantic-negative-border)] hover:bg-[var(--semantic-negative-bg)] hover:text-[#f2c6c3]"
+                        >
+                          <IconX className="h-3.5 w-3.5 shrink-0" />
+                          <span className="hidden sm:inline">Remove</span>
+                        </button>
+                      )}
+                  </div>
                 </li>
               );
             })}
