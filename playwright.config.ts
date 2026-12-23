@@ -5,6 +5,33 @@ const MSEDGE_PATH = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msed
 const hasBundledChromium = fs.existsSync(chromium.executablePath());
 const hasSystemEdge = fs.existsSync(MSEDGE_PATH);
 
+function mergeNoProxy(...values: Array<string | undefined>): string {
+  const entries = values
+    .flatMap((value) => (value ?? '').split(','))
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const unique = Array.from(new Set(entries));
+  for (const host of ['127.0.0.1', 'localhost']) {
+    if (!unique.includes(host)) {
+      unique.push(host);
+    }
+  }
+  return unique.join(',');
+}
+
+const loopbackNoProxy = mergeNoProxy(process.env.NO_PROXY, process.env.no_proxy);
+process.env.NO_PROXY = loopbackNoProxy;
+process.env.no_proxy = loopbackNoProxy;
+
+const webServerEnv: Record<string, string> = {};
+for (const [key, value] of Object.entries(process.env)) {
+  if (value !== undefined) {
+    webServerEnv[key] = value;
+  }
+}
+webServerEnv.NO_PROXY = loopbackNoProxy;
+webServerEnv.no_proxy = loopbackNoProxy;
+
 export default defineConfig({
   testDir: './tests/e2e',
   fullyParallel: false,
@@ -40,5 +67,6 @@ export default defineConfig({
     url: 'http://127.0.0.1:3100',
     reuseExistingServer: false,
     timeout: 60_000,
+    env: webServerEnv,
   },
 });

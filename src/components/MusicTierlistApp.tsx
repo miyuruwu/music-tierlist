@@ -501,6 +501,14 @@ export function MusicTierlistApp() {
           );
         })()}
       </main>
+
+      <footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-page)]">
+        <div className="mx-auto flex w-full max-w-6xl items-center justify-center px-6 py-5 text-center sm:px-8">
+          <p className="font-mono text-xs text-[var(--text-muted)]">
+            Runs locally in your browser · No account or database required
+          </p>
+        </div>
+      </footer>
     </div>
   );
 }

@@ -1,8 +1,8 @@
 import type { Metadata } from 'next';
+import { getSiteUrl } from '@/lib/siteUrl';
 import './globals.css';
 
-const SITE_URL =
-  process.env.NEXT_PUBLIC_SITE_URL || 'https://music-tierlist.vercel.app';
+const SITE_URL = getSiteUrl();
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -10,14 +10,14 @@ export const metadata: Metadata = {
   description:
     'Import your Spotify or YouTube Music playlist and compare tracks head-to-head to build one exact ordered list.',
   alternates: {
-    canonical: '/',
+    canonical: SITE_URL,
   },
   openGraph: {
     title: 'Playlist Tierlist — Higher-Lower Music Ranker',
     description:
       'Turn any Spotify or YouTube Music playlist into one definitive ordered list via head-to-head comparisons.',
     type: 'website',
-    url: '/',
+    url: SITE_URL,
     siteName: 'Playlist Tierlist',
   },
   twitter: {
@@ -45,7 +45,7 @@ export default function RootLayout({
         {/* eslint-disable-next-line @next/next/no-page-custom-font */}
         <link
           rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Instrument+Serif&family=JetBrains+Mono:wght@400;500&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap"
         />
       </head>
       <body className="min-h-screen antialiased selection:bg-[#d98a3c]/25 selection:text-[#efe9de]">

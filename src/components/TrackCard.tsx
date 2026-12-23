@@ -71,6 +71,9 @@ export function TrackCard({
   const safeEmbedUrl = sanitizeEmbedUrl(track.embedUrl);
   const safeExternalUrl = sanitizeHttpUrl(track.externalUrl);
   const formattedDuration = formatDurationMs(track.durationMs);
+  const isYouTubeEmbed = Boolean(
+    safeEmbedUrl && safeEmbedUrl.startsWith('https://www.youtube.com/embed/'),
+  );
 
   const imgError = Boolean(safeArtworkUrl && failedArtworkUrl === safeArtworkUrl);
   const audioError = Boolean(safePreviewUrl && failedPreviewUrl === safePreviewUrl);
@@ -208,7 +211,7 @@ export function TrackCard({
                   isPlaying ? `Pause ${track.title}` : `Play ${track.title}`
                 }
                 aria-pressed={isPlaying}
-                className={`inline-flex h-8 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-[background-color,border-color,color] duration-150 ${
+                className={`inline-flex min-h-10 sm:min-h-8 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-[background-color,border-color,color] duration-150 ${
                   isPlaying
                     ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
                     : 'border-[var(--border-hairline)] bg-[var(--bg-raised)] text-[var(--text-primary)] hover:bg-[var(--bg-raised-hover)]'
@@ -222,7 +225,7 @@ export function TrackCard({
                 <span>{isPlaying ? 'Pause Preview' : 'Play Preview'}</span>
               </button>
             ) : isLoadingMeta ? (
-              <span className="inline-flex h-8 items-center gap-2 text-xs text-[var(--text-muted)]">
+              <span className="inline-flex min-h-10 sm:min-h-8 items-center gap-2 text-xs text-[var(--text-muted)]">
                 <span
                   aria-hidden="true"
                   className="h-3 w-3 animate-spin rounded-full border-2 border-[var(--text-muted)] border-t-transparent"
@@ -230,7 +233,7 @@ export function TrackCard({
                 Loading preview...
               </span>
             ) : (
-              <span className="inline-flex h-8 items-center text-xs text-[var(--text-muted)]">
+              <span className="inline-flex min-h-10 sm:min-h-8 items-center text-xs text-[var(--text-muted)]">
                 Audio preview unavailable
               </span>
             )}
@@ -241,7 +244,7 @@ export function TrackCard({
                   type="button"
                   onClick={() => setEmbedOpen((prev) => !prev)}
                   aria-expanded={embedOpen}
-                  className="inline-flex h-8 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
+                  className="inline-flex min-h-10 sm:min-h-8 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
                 >
                   <IconRadio />
                   <span>{embedOpen ? 'Hide Embed Player' : 'Embed Player'}</span>
@@ -253,7 +256,7 @@ export function TrackCard({
                   href={safeExternalUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex h-8 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
+                  className="inline-flex min-h-10 sm:min-h-8 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
                 >
                   <IconExternalLink />
                   <span>Open Link</span>
@@ -263,11 +266,15 @@ export function TrackCard({
           </div>
 
           {embedOpen && safeEmbedUrl && (
-            <div className="overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-recessed)]">
+            <div
+              className={`overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-recessed)] ${
+                isYouTubeEmbed ? 'aspect-video w-full' : 'h-[152px] w-full'
+              }`}
+            >
               <iframe
                 src={safeEmbedUrl}
                 title={`Play ${track.title}`}
-                className="h-40 w-full border-0"
+                className="h-full w-full border-0"
                 allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
                 referrerPolicy="strict-origin-when-cross-origin"
                 loading="lazy"

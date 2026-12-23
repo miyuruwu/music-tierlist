@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import {
@@ -895,5 +895,171 @@ describe('PlaylistInput, Session Persistence, and URL Precedence', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Copy Shareable Link' }));
     expect(screen.getByRole('status')).toHaveTextContent(/too large/i);
+  });
+
+  it('clears manual import errors when editing playlist title or track text', () => {
+    render(<PlaylistInput onPlaylistLoaded={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Manual / File Import' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Import Tracks & Start Ranking' }),
+    );
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Playlist Name (optional)'), {
+      target: { value: 'Night Drive' },
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Import Tracks & Start Ranking' }),
+    );
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Paste Track List/i), {
+      target: { value: 'M83 - Midnight City' },
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('aborts in-flight ?playlist= auto-load on Cancel and on tab switch', async () => {
+    const signals: AbortSignal[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          const sig = init?.signal;
+          if (sig) {
+            signals.push(sig);
+            sig.addEventListener('abort', () => {
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+          }
+        }),
+    );
+
+    window.history.replaceState(
+      null,
+      '',
+      '/?playlist=https%3A%2F%2Fopen.spotify.com%2Fplaylist%2Fpl-abort-1',
+    );
+
+    const { unmount } = render(<MusicTierlistApp />);
+
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(false);
+
+    fireEvent.click(cancelBtn);
+    expect(signals[0].aborted).toBe(true);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: 'Cancel' }),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    unmount();
+
+    // Also aborts when switching to Manual / File Import tab
+    window.history.replaceState(
+      null,
+      '',
+      '/?playlist=https%3A%2F%2Fopen.spotify.com%2Fplaylist%2Fpl-abort-2',
+    );
+    render(<MusicTierlistApp />);
+
+    await screen.findByRole('button', { name: 'Cancel' });
+    expect(signals).toHaveLength(2);
+    expect(signals[1].aborted).toBe(false);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Manual / File Import' }));
+    expect(signals[1].aborted).toBe(true);
+    expect(screen.getByLabelText(/Paste Track List/i)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('shows download feedback toast in RankedListView for .md, .csv, and .json exports', () => {
+    const playlist = makePlaylist(2, { title: 'Download Toast Mix' });
+    const origCreateObjectURL = Object.getOwnPropertyDescriptor(
+      URL,
+      'createObjectURL',
+    );
+    const origRevokeObjectURL = Object.getOwnPropertyDescriptor(
+      URL,
+      'revokeObjectURL',
+    );
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: vi.fn(() => 'blob:mock-url'),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    try {
+      render(
+        <RankedListView
+          playlist={playlist}
+          rankedTracks={playlist.tracks}
+          onRankAnother={vi.fn()}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Download .md' }));
+      expect(screen.getByRole('status')).toHaveTextContent(
+        /Downloaded download-toast-mix\.md/,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Download .csv' }));
+      expect(screen.getByRole('status')).toHaveTextContent(
+        /Downloaded download-toast-mix\.csv/,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Download .json' }));
+      expect(screen.getByRole('status')).toHaveTextContent(
+        /Downloaded download-toast-mix\.json/,
+      );
+
+      expect(clickSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      if (origCreateObjectURL) {
+        Object.defineProperty(URL, 'createObjectURL', origCreateObjectURL);
+      } else {
+        delete (URL as { createObjectURL?: unknown }).createObjectURL;
+      }
+      if (origRevokeObjectURL) {
+        Object.defineProperty(URL, 'revokeObjectURL', origRevokeObjectURL);
+      } else {
+        delete (URL as { revokeObjectURL?: unknown }).revokeObjectURL;
+      }
+    }
+  });
+
+  it('renders keyboard legend in HigherLowerArena and quiet footer in MusicTierlistApp', async () => {
+    const playlist = makePlaylist(3, { title: 'Legend Mix' });
+    const { unmount } = render(
+      <HigherLowerArena
+        session={createRankingSession(playlist)}
+        onCompare={vi.fn()}
+        onUndo={vi.fn()}
+        onReset={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Pick Challenger/)).toBeInTheDocument();
+    expect(screen.getByText(/Pick Incumbent/)).toBeInTheDocument();
+    unmount();
+
+    render(<MusicTierlistApp />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const footer = screen.getByRole('contentinfo');
+    expect(footer).toHaveTextContent(/Runs locally in your browser/i);
+    expect(footer).toHaveTextContent(/No account or database required/i);
   });
 });

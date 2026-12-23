@@ -100,6 +100,7 @@ export function PlaylistInput({
     async (targetUrl: string, signal?: AbortSignal) => {
       const trimmed = targetUrl.trim();
       if (!trimmed) {
+        setIsLoading(false);
         setError({
           code: 'INVALID_URL',
           message:
@@ -165,12 +166,21 @@ export function PlaylistInput({
     if (autoLoadedUrlRef.current === initialUrl) return;
     autoLoadedUrlRef.current = initialUrl;
 
+    submitAbortRef.current?.abort();
     const controller = new AbortController();
+    submitAbortRef.current = controller;
     setUrl(initialUrl);
-    void loadPlaylistFromUrl(initialUrl, controller.signal);
+    void loadPlaylistFromUrl(initialUrl, controller.signal).finally(() => {
+      if (submitAbortRef.current === controller) {
+        submitAbortRef.current = null;
+      }
+    });
 
     return () => {
       controller.abort();
+      if (submitAbortRef.current === controller) {
+        submitAbortRef.current = null;
+      }
       autoLoadedUrlRef.current = null;
     };
   }, [autoLoadInitialUrl, initialUrl, loadPlaylistFromUrl]);
@@ -180,7 +190,11 @@ export function PlaylistInput({
     submitAbortRef.current?.abort();
     const controller = new AbortController();
     submitAbortRef.current = controller;
-    void loadPlaylistFromUrl(url, controller.signal);
+    void loadPlaylistFromUrl(url, controller.signal).finally(() => {
+      if (submitAbortRef.current === controller) {
+        submitAbortRef.current = null;
+      }
+    });
   };
 
   const handleCancelUrlLoad = () => {
@@ -531,7 +545,10 @@ export function PlaylistInput({
                     id="playlist-url-input"
                     type="text"
                     value={url}
-                    onChange={(e) => setUrl(e.target.value)}
+                    onChange={(e) => {
+                      setUrl(e.target.value);
+                      if (error) setError(null);
+                    }}
                     disabled={isLoading}
                     placeholder="https://open.spotify.com/playlist/..."
                     aria-label="Playlist URL"
@@ -598,7 +615,10 @@ export function PlaylistInput({
                   id="manual-title-input"
                   type="text"
                   value={manualTitle}
-                  onChange={(e) => setManualTitle(e.target.value)}
+                  onChange={(e) => {
+                    setManualTitle(e.target.value);
+                    if (error) setError(null);
+                  }}
                   placeholder="Late Night Rotation"
                   className="h-10 w-full rounded-lg border border-[var(--border-control)] bg-[var(--bg-recessed)] px-3 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-[border-color] duration-150 focus:border-[var(--accent)] focus:outline-none"
                 />
@@ -727,7 +747,10 @@ export function PlaylistInput({
                     id="manual-tracks-textarea"
                     rows={7}
                     value={manualText}
-                    onChange={(e) => setManualText(e.target.value)}
+                    onChange={(e) => {
+                      setManualText(e.target.value);
+                      if (error) setError(null);
+                    }}
                     placeholder={
                       'Daft Punk - Harder, Better, Faster, Stronger\nRadiohead - Paranoid Android\nNujabes - Feather'
                     }

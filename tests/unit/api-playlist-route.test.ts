@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { POST } from '@/app/api/playlist/route';
 import { GET as GET_TRACK_META } from '@/app/api/track-meta/route';
 import { parseSpotifyTrackEmbedHtml } from '@/lib/ingestion/spotifyTrackMeta';
-import { SlidingWindowRateLimiter } from '@/lib/server/rateLimit';
+import { getClientIp, SlidingWindowRateLimiter } from '@/lib/server/rateLimit';
+import { getSiteUrl } from '@/lib/siteUrl';
 import type { PlaylistApiResponse } from '@/lib/types';
 
 const FIXTURES_DIR = path.resolve(process.cwd(), 'tests', 'fixtures');
@@ -13,10 +14,13 @@ function readFixture(name: string): string {
   return fs.readFileSync(path.join(FIXTURES_DIR, name), 'utf8');
 }
 
-function makeJsonRequest(body: unknown): Request {
+function makeJsonRequest(
+  body: unknown,
+  extraHeaders?: Record<string, string>,
+): Request {
   return new Request('http://localhost:3000/api/playlist', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...extraHeaders },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
 }
@@ -380,6 +384,198 @@ describe('GET /api/track-meta and parseSpotifyTrackEmbedHtml', () => {
       else process.env.UPSTASH_REDIS_REST_URL = origUrl;
       if (origToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
       else process.env.UPSTASH_REDIS_REST_TOKEN = origToken;
+    }
+  });
+
+  it('sets Cache-Control: no-store on /api/playlist success and error responses', async () => {
+    const embedHtml = readFixture('spotify-embed.html');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/embed/playlist/')) {
+          return new Response(embedHtml, { status: 200 });
+        }
+        return new Response('', { status: 404 });
+      }),
+    );
+
+    const okRes = await POST(
+      makeJsonRequest(
+        { url: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M' },
+        { 'x-vercel-forwarded-for': '198.51.100.10' },
+      ),
+    );
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get('cache-control')).toBe('no-store');
+
+    const badRes = await POST(
+      makeJsonRequest(
+        { url: 'not-a-url' },
+        { 'x-vercel-forwarded-for': '198.51.100.11' },
+      ),
+    );
+    expect(badRes.status).toBe(400);
+    expect(badRes.headers.get('cache-control')).toBe('no-store');
+
+    const crossOriginRes = await POST(
+      new Request('http://localhost:3000/api/playlist', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://evil.example',
+          'x-real-ip': '198.51.100.12',
+        },
+        body: JSON.stringify({
+          url: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+        }),
+      }),
+    );
+    expect(crossOriginRes.status).toBe(403);
+    expect(crossOriginRes.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('sets edge CDN Cache-Control on /api/track-meta for fresh and cached useful hits, and no-store when empty', async () => {
+    const expectedEdgeCacheControl =
+      'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800';
+    const freshTrackId = '1111111111111111111111';
+    const emptyTrackId = '2222222222222222222222';
+
+    const embedHtml = `<html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(
+      {
+        props: {
+          pageProps: {
+            state: {
+              data: {
+                entity: {
+                  duration: 198000,
+                  audioPreview: { url: 'https://p.scdn.co/mp3-preview/cachetest' },
+                  visualIdentity: {
+                    image: [
+                      {
+                        url: 'https://image-cdn-ak.spotifycdn.com/image/cachecover',
+                        maxWidth: 640,
+                        maxHeight: 640,
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    )}</script></body></html>`;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes(`/embed/track/${freshTrackId}`)) {
+        return new Response(embedHtml, { status: 200 });
+      }
+      return new Response('', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. Fresh useful metadata hit
+    const freshRes = await GET_TRACK_META(
+      new Request(
+        `http://localhost:3000/api/track-meta?spotifyId=${freshTrackId}`,
+        { headers: { 'x-vercel-forwarded-for': '198.51.100.20' } },
+      ),
+    );
+    expect(freshRes.status).toBe(200);
+    expect(freshRes.headers.get('cache-control')).toBe(expectedEdgeCacheControl);
+    const callsAfterFresh = fetchMock.mock.calls.length;
+    expect(callsAfterFresh).toBeGreaterThan(0);
+
+    // 2. In-memory cached hit (must not call upstream fetch again)
+    const cachedRes = await GET_TRACK_META(
+      new Request(
+        `http://localhost:3000/api/track-meta?spotifyId=${freshTrackId}`,
+        { headers: { 'x-vercel-forwarded-for': '198.51.100.21' } },
+      ),
+    );
+    expect(cachedRes.status).toBe(200);
+    expect(cachedRes.headers.get('cache-control')).toBe(expectedEdgeCacheControl);
+    expect(fetchMock.mock.calls.length).toBe(callsAfterFresh);
+
+    // 3. No useful metadata -> no-store
+    const emptyRes = await GET_TRACK_META(
+      new Request(
+        `http://localhost:3000/api/track-meta?spotifyId=${emptyTrackId}`,
+        { headers: { 'x-vercel-forwarded-for': '198.51.100.22' } },
+      ),
+    );
+    expect(emptyRes.status).toBe(200);
+    expect(emptyRes.headers.get('cache-control')).toBe('no-store');
+  });
+});
+
+describe('getClientIp and getSiteUrl', () => {
+  it('resolves client IP with x-vercel-forwarded-for > x-real-ip > x-forwarded-for > local', () => {
+    const reqVercel = new Request('http://localhost:3000/api/playlist', {
+      headers: {
+        'x-vercel-forwarded-for': ' 203.0.113.10 , 10.0.0.1 ',
+        'x-real-ip': '198.51.100.2',
+        'x-forwarded-for': '192.0.2.3',
+      },
+    });
+    expect(getClientIp(reqVercel)).toBe('203.0.113.10');
+
+    const reqRealIp = new Request('http://localhost:3000/api/playlist', {
+      headers: {
+        'x-real-ip': ' 198.51.100.2 ',
+        'x-forwarded-for': '192.0.2.3, 10.0.0.1',
+      },
+    });
+    expect(getClientIp(reqRealIp)).toBe('198.51.100.2');
+
+    const reqXff = new Request('http://localhost:3000/api/playlist', {
+      headers: {
+        'x-forwarded-for': ' 192.0.2.3 , 10.0.0.1 ',
+      },
+    });
+    expect(getClientIp(reqXff)).toBe('192.0.2.3');
+
+    const reqNone = new Request('http://localhost:3000/api/playlist');
+    expect(getClientIp(reqNone)).toBe('local');
+  });
+
+  it('resolves site URL from env precedence, normalizes bare hostnames, and rejects invalid protocols', () => {
+    const origPublic = process.env.NEXT_PUBLIC_SITE_URL;
+    const origProd = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+    const origPreview = process.env.VERCEL_URL;
+
+    try {
+      delete process.env.NEXT_PUBLIC_SITE_URL;
+      delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
+      delete process.env.VERCEL_URL;
+      expect(getSiteUrl()).toBe('https://music-tierlist.vercel.app');
+
+      process.env.VERCEL_URL = 'preview-123.vercel.app/';
+      expect(getSiteUrl()).toBe('https://preview-123.vercel.app');
+
+      process.env.VERCEL_PROJECT_PRODUCTION_URL = 'prod-domain.vercel.app/';
+      expect(getSiteUrl()).toBe('https://prod-domain.vercel.app');
+
+      process.env.NEXT_PUBLIC_SITE_URL = 'http://localhost:3000///';
+      expect(getSiteUrl()).toBe('http://localhost:3000');
+
+      delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
+      delete process.env.VERCEL_URL;
+      process.env.NEXT_PUBLIC_SITE_URL = 'javascript:alert(1)';
+      expect(getSiteUrl()).toBe('https://music-tierlist.vercel.app');
+
+      process.env.NEXT_PUBLIC_SITE_URL = 'not a valid url :::';
+      expect(getSiteUrl()).toBe('https://music-tierlist.vercel.app');
+    } finally {
+      if (origPublic === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
+      else process.env.NEXT_PUBLIC_SITE_URL = origPublic;
+
+      if (origProd === undefined) delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
+      else process.env.VERCEL_PROJECT_PRODUCTION_URL = origProd;
+
+      if (origPreview === undefined) delete process.env.VERCEL_URL;
+      else process.env.VERCEL_URL = origPreview;
     }
   });
 });

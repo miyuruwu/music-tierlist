@@ -19,6 +19,9 @@
 /.next/
 /out/
 
+# Vercel
+.vercel
+
 # Production
 /build
 

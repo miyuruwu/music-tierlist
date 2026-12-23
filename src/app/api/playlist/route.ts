@@ -8,7 +8,10 @@ import {
 import type { PlaylistApiResponse, PlaylistErrorCode } from '@/lib/types';
 
 const MAX_PLAYLIST_BODY_BYTES = 4_096;
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
 const playlistRateLimiter = new SlidingWindowRateLimiter('playlist', 30, 60_000);
+
+export const maxDuration = 30;
 
 function errorCodeToHttpStatus(code: PlaylistErrorCode): number {
   switch (code) {
@@ -43,7 +46,7 @@ export async function POST(
           message: 'Cross-origin requests are not allowed.',
         },
       },
-      { status: 403 },
+      { status: 403, headers: NO_STORE_HEADERS },
     );
   }
 
@@ -60,7 +63,10 @@ export async function POST(
       },
       {
         status: 429,
-        headers: { 'Retry-After': String(rate.retryAfterSec) },
+        headers: {
+          ...NO_STORE_HEADERS,
+          'Retry-After': String(rate.retryAfterSec),
+        },
       },
     );
   }
@@ -75,7 +81,7 @@ export async function POST(
           message: 'Request body is too large.',
         },
       },
-      { status: 413 },
+      { status: 413, headers: NO_STORE_HEADERS },
     );
   }
 
@@ -91,7 +97,7 @@ export async function POST(
           message: 'Could not read request body.',
         },
       },
-      { status: 400 },
+      { status: 400, headers: NO_STORE_HEADERS },
     );
   }
 
@@ -104,7 +110,7 @@ export async function POST(
           message: 'Request body is too large.',
         },
       },
-      { status: 413 },
+      { status: 413, headers: NO_STORE_HEADERS },
     );
   }
 
@@ -120,7 +126,7 @@ export async function POST(
           message: 'Invalid JSON request body. Expected { "url": "..." }.',
         },
       },
-      { status: 400 },
+      { status: 400, headers: NO_STORE_HEADERS },
     );
   }
 
@@ -139,14 +145,17 @@ export async function POST(
           message: 'Please provide a non-empty playlist "url" string.',
         },
       },
-      { status: 400 },
+      { status: 400, headers: NO_STORE_HEADERS },
     );
   }
 
   try {
     const result = await ingestPlaylist((body as { url: string }).url);
     if (result.ok) {
-      return NextResponse.json(result, { status: 200 });
+      return NextResponse.json(result, {
+        status: 200,
+        headers: NO_STORE_HEADERS,
+      });
     }
     const status = errorCodeToHttpStatus(result.error.code);
     // Do not leak raw internal transport details on 5xx responses
@@ -154,7 +163,10 @@ export async function POST(
       status >= 500
         ? { code: result.error.code, message: result.error.message }
         : result.error;
-    return NextResponse.json({ ok: false, error: safeError }, { status });
+    return NextResponse.json(
+      { ok: false, error: safeError },
+      { status, headers: NO_STORE_HEADERS },
+    );
   } catch {
     return NextResponse.json(
       {
@@ -164,7 +176,7 @@ export async function POST(
           message: 'Unexpected error while ingesting playlist.',
         },
       },
-      { status: 502 },
+      { status: 502, headers: NO_STORE_HEADERS },
     );
   }
 }

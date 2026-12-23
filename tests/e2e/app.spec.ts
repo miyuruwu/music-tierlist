@@ -208,13 +208,47 @@ test.describe('Music Playlist Higher-Lower Ranker E2E', () => {
     expect(body.error?.message).toBeTruthy();
   });
 
+  test('serves /robots.txt and /sitemap.xml with valid SEO directives', async ({
+    request,
+  }) => {
+    const robotsRes = await request.get('/robots.txt');
+    expect(robotsRes.status()).toBe(200);
+    const robotsText = await robotsRes.text();
+    expect(robotsText).toMatch(/user-agent:\s*\*/i);
+    expect(robotsText).toMatch(/disallow:\s*\/api\//i);
+    expect(robotsText).toMatch(/sitemap:\s*https?:\/\/.+\/sitemap\.xml/i);
+
+    const sitemapRes = await request.get('/sitemap.xml');
+    expect(sitemapRes.status()).toBe(200);
+    const sitemapText = await sitemapRes.text();
+    expect(sitemapText).toContain('<urlset');
+    expect(sitemapText).toMatch(/<loc>https?:\/\/[^<]+<\/loc>/);
+  });
+
   test('Spotify full flow: metadata, preview/fallback, embed toggle, undo, 1..N ranking, exports, and #share= read-only view', async ({
     page,
     context,
   }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    const attachErrorListeners = (target: Page) => {
+      target.on('console', (msg) => {
+        if (msg.type() === 'error') {
+          consoleErrors.push(msg.text());
+        }
+      });
+      target.on('pageerror', (err) => {
+        pageErrors.push(err.message);
+      });
+    };
+
+    attachErrorListeners(page);
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await installOfflineRoutes(page);
     await page.goto('/');
+    await expect(page.getByRole('contentinfo')).toContainText(
+      /Runs locally in your browser/i,
+    );
 
     // Load Spotify playlist URL
     await page.getByLabel('Playlist URL').fill(SPOTIFY_PLAYLIST_URL);
@@ -336,6 +370,7 @@ test.describe('Music Playlist Higher-Lower Ranker E2E', () => {
 
     // Open share link in a second tab in the same browser context (shares localStorage)
     const sharePage = await context.newPage();
+    attachErrorListeners(sharePage);
     await installOfflineRoutes(sharePage);
     await sharePage.goto(shareUrl);
 
@@ -359,6 +394,9 @@ test.describe('Music Playlist Higher-Lower Ranker E2E', () => {
     await sharePage.getByRole('button', { name: 'Back to My Session' }).click();
     await expect(sharePage.getByText('Final Ranked List')).toBeVisible();
     await sharePage.close();
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
   });
 
   test('YouTube Music full flow: handles null previewUrl, embed toggle, missing artwork fallback, and 1..N ranking', async ({

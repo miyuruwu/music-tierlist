@@ -328,6 +328,15 @@ export function RankedListView({
     return () => window.removeEventListener('resize', updateHeight);
   }, [isVirtualized]);
 
+  // Auto-clear positive status feedback after 4 seconds
+  useEffect(() => {
+    if (feedback?.type !== 'success') return;
+    const timer = setTimeout(() => {
+      setFeedback(null);
+    }, 4000);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+
   // Escape key closes inline Rank Another confirmation
   useEffect(() => {
     if (!confirmingRankAnother) return;
@@ -417,6 +426,15 @@ export function RankedListView({
       type: 'warning',
       message: 'Could not copy to clipboard. Download the file instead.',
     });
+  };
+
+  const handleDownload = (
+    filename: string,
+    content: string,
+    mimeType: string,
+  ) => {
+    triggerFileDownload(filename, content, mimeType);
+    setFeedback({ type: 'success', message: `Downloaded ${filename}` });
   };
 
   const handleCopyShareLink = async () => {
@@ -647,7 +665,7 @@ export function RankedListView({
               <button
                 type="button"
                 onClick={() =>
-                  triggerFileDownload(
+                  handleDownload(
                     `${fileBase}.md`,
                     exportAsMarkdown(playlist, resolvedTracks),
                     'text/markdown;charset=utf-8',
@@ -671,7 +689,7 @@ export function RankedListView({
               <button
                 type="button"
                 onClick={() =>
-                  triggerFileDownload(
+                  handleDownload(
                     `${fileBase}.csv`,
                     exportAsCsv(resolvedTracks),
                     'text/csv;charset=utf-8',
@@ -698,7 +716,7 @@ export function RankedListView({
               <button
                 type="button"
                 onClick={() =>
-                  triggerFileDownload(
+                  handleDownload(
                     `${fileBase}.json`,
                     exportAsJson(playlist, resolvedTracks),
                     'application/json;charset=utf-8',

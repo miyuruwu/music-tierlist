@@ -10,7 +10,7 @@ const cspDirectives = [
   "img-src 'self' https: data:",
   "media-src 'self' https:",
   'frame-src https://open.spotify.com https://www.youtube.com',
-  "connect-src 'self'",
+  `connect-src 'self'${isDev ? ' ws: wss:' : ''}`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -35,6 +35,7 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  allowedDevOrigins: ['127.0.0.1', '192.168.*.*', '10.*.*.*', '*.local'],
   async headers() {
     return [
       {

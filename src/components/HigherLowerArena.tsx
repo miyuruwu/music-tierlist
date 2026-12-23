@@ -352,7 +352,7 @@ export function HigherLowerArena({
               type="button"
               onClick={handleUndo}
               disabled={!canUndo}
-              className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 text-xs font-medium text-[var(--text-primary)] transition-[background-color] duration-150 hover:bg-[var(--bg-raised-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex min-h-10 sm:min-h-9 items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 text-xs font-medium text-[var(--text-primary)] transition-[background-color] duration-150 hover:bg-[var(--bg-raised-hover)] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <IconUndo />
               <span>Undo</span>
@@ -366,7 +366,7 @@ export function HigherLowerArena({
                     prev === 'finish_early' ? null : 'finish_early',
                   )
                 }
-                className="inline-flex h-9 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
+                className="inline-flex min-h-10 sm:min-h-9 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-raised)] px-3 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised-hover)] hover:text-[var(--text-primary)]"
               >
                 Finish Early
               </button>
@@ -379,7 +379,7 @@ export function HigherLowerArena({
                   prev === 'switch_playlist' ? null : 'switch_playlist',
                 )
               }
-              className="inline-flex h-9 items-center rounded-lg border border-[var(--border-hairline)] bg-transparent px-3 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised)] hover:text-[var(--text-primary)]"
+              className="inline-flex min-h-10 sm:min-h-9 items-center rounded-lg border border-[var(--border-hairline)] bg-transparent px-3 text-xs font-medium text-[var(--text-secondary)] transition-[background-color,color] duration-150 hover:bg-[var(--bg-raised)] hover:text-[var(--text-primary)]"
             >
               Switch Playlist
             </button>
@@ -475,11 +475,30 @@ export function HigherLowerArena({
         </div>
       </div>
 
-      {/* Quiet Prompt */}
-      <div className="mb-6 px-1">
+      {/* Quiet Prompt & Desktop Keyboard Legend */}
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4 px-1">
         <p className="text-sm text-[var(--text-secondary)]">
           Which track belongs higher in your ranking?
         </p>
+        <div
+          aria-label="Keyboard shortcuts"
+          className="hidden md:flex items-center gap-3 text-xs text-[var(--text-muted)]"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <kbd className="keycap">1 / ←</kbd>
+            <span>Pick Challenger</span>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="inline-flex items-center gap-1.5">
+            <kbd className="keycap">2 / →</kbd>
+            <span>Pick Incumbent</span>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="inline-flex items-center gap-1.5">
+            <kbd className="keycap">Z</kbd>
+            <span>Undo</span>
+          </span>
+        </div>
       </div>
 
       {/* Comparison Cards */}

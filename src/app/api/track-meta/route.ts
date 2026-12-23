@@ -12,6 +12,10 @@ import {
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const MAX_CACHE_ENTRIES = 2_000;
+const TRACK_META_CACHE_CONTROL =
+  'public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800';
+
+export const maxDuration = 15;
 
 interface CacheEntry {
   meta: SpotifyTrackMeta;
@@ -58,7 +62,10 @@ export async function GET(request: Request) {
       },
       {
         status: 429,
-        headers: { 'Retry-After': String(rate.retryAfterSec) },
+        headers: {
+          'Cache-Control': 'no-store',
+          'Retry-After': String(rate.retryAfterSec),
+        },
       },
     );
   }
@@ -76,7 +83,7 @@ export async function GET(request: Request) {
           message: 'A valid Spotify track or episode ID is required.',
         },
       },
-      { status: 400 },
+      { status: 400, headers: { 'Cache-Control': 'no-store' } },
     );
   }
 
@@ -88,7 +95,7 @@ export async function GET(request: Request) {
       { ok: true, meta: cached },
       {
         status: 200,
-        headers: { 'Cache-Control': 'public, max-age=86400' },
+        headers: { 'Cache-Control': TRACK_META_CACHE_CONTROL },
       },
     );
   }
@@ -115,7 +122,7 @@ export async function GET(request: Request) {
     {
       status: 200,
       headers: {
-        'Cache-Control': hasUsefulMeta ? 'public, max-age=86400' : 'no-store',
+        'Cache-Control': hasUsefulMeta ? TRACK_META_CACHE_CONTROL : 'no-store',
       },
     },
   );
